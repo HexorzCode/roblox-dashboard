@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AccountCard from '@/components/AccountCard';
 import FruitInventorySection from '@/components/FruitInventorySection';
+import MarketLogSection from '@/components/MarketLogSection';
 import OverallTrendChart from '@/components/OverallTrendChart';
 import ScriptModal from '@/components/ScriptModal';
 import TradeLogSection from '@/components/TradeLogSection';
@@ -20,6 +21,7 @@ import type {
   AccountStatus,
   DashboardSnapshot,
   FilterMode,
+  MarketTransactionRecord,
   SortMode,
   TradeRecord,
 } from '@/types/dashboard';
@@ -61,6 +63,9 @@ function playOfflineBeep() {
 export default function DashboardClient({ initialSnapshot }: DashboardClientProps) {
   const [accounts, setAccounts] = useState<AccountRecord[]>(initialSnapshot.accounts);
   const [trades, setTrades] = useState<TradeRecord[]>(initialSnapshot.trades || []);
+  const [marketTransactions, setMarketTransactions] = useState<MarketTransactionRecord[]>(
+    initialSnapshot.marketTransactions || []
+  );
   const [storageMode, setStorageMode] = useState<'redis' | 'local'>(
     initialSnapshot.storageMode === 'redis' ? 'redis' : 'local'
   );
@@ -114,6 +119,9 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
     setAccounts(data.accounts);
     if (Array.isArray(data.trades)) {
       setTrades(data.trades);
+    }
+    if (Array.isArray(data.marketTransactions)) {
+      setMarketTransactions(data.marketTransactions);
     }
     if (data.storageMode === 'redis' || data.storageMode === 'local') {
       setStorageMode(data.storageMode);
@@ -380,6 +388,17 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
     }
   };
 
+  const handleClearMarketTransactions = async () => {
+    try {
+      const res = await fetch('/api/market', { method: 'DELETE' });
+      const data = (await res.json()) as { cleared?: number };
+      showToast(`${data.cleared || 0} log market dibersihkan`);
+      void refreshSnapshot();
+    } catch {
+      showToast('Gagal membersihkan log market');
+    }
+  };
+
   const handleLoadDemo = async () => {
     try {
       await fetch('/api/demo', { method: 'POST' });
@@ -504,6 +523,15 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
           hideUsernames={hideUsernames}
           accountNumberMap={accountNumberMap}
           onClearTrades={handleClearTrades}
+        />
+
+        <MarketLogSection
+          accounts={accounts}
+          marketTransactions={marketTransactions}
+          now={now}
+          hideUsernames={hideUsernames}
+          accountNumberMap={accountNumberMap}
+          onClearMarketTransactions={handleClearMarketTransactions}
         />
 
         <section className="toolbar">

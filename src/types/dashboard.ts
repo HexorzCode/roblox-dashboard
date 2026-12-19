@@ -54,6 +54,49 @@ export interface TradeRecord {
   summary?: string;
 }
 
+export type MarketAction =
+  | 'listed'
+  | 'sold'
+  | 'collected'
+  | 'reprice'
+  | 'hidden_cancel'
+  | 'timeout'
+  | 'cancelled'
+  | 'bought';
+
+export interface MarketTransactionRecord {
+  id: string;
+  txKey?: string;
+  timestamp: number;
+  action: MarketAction;
+  accountId: string;
+  accountUsername: string;
+  accountDisplayName: string;
+  fruitName: string;
+  mutation: string;
+  giant: number;
+  currency: string;
+  price: number;
+  marketLowest?: number | null;
+  ahead?: number | null;
+  listingId?: string | null;
+  note?: string;
+}
+
+export interface MarketAccountSummary {
+  listed: number;
+  sold: number;
+  collected: number;
+  repriced: number;
+  hiddenCancelled: number;
+  timedOut: number;
+  revenue: number;
+  openListings: number;
+  maxListings: number;
+  inboxCount: number;
+  updatedAt: number;
+}
+
 export interface AccountRecord {
   id: string;
   userId: number | string;
@@ -69,6 +112,7 @@ export interface AccountRecord {
   tradesSent?: number;
   lastTradeAt?: number | null;
   fruitInventory?: FruitInventorySummary;
+  marketSummary?: MarketAccountSummary;
   stats: Record<string, StatEntry>;
   history: HistorySample[];
   firstSeen: number;
@@ -79,6 +123,7 @@ export interface DashboardSnapshot {
   serverTime: number;
   accounts: AccountRecord[];
   trades: TradeRecord[];
+  marketTransactions: MarketTransactionRecord[];
   storageMode?: 'redis' | 'local';
 }
 

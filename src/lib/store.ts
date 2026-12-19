@@ -14,6 +14,9 @@ import type {
   FruitInventoryEntry,
   FruitInventorySummary,
   HistorySample,
+  MarketAccountSummary,
+  MarketAction,
+  MarketTransactionRecord,
   StatEntry,
   TradeFruitItem,
   TradeRecord,
@@ -24,6 +27,7 @@ export { getStorageMode };
 export const MAX_BODY_BYTES = 128 * 1024;
 export const MAX_HISTORY = 60;
 export const MAX_TRADES = 200;
+export const MAX_MARKET_TX = 300;
 export const MAX_MUTATION_ENTRIES = 64;
 export const MAX_FRUIT_NAMES_PER_MUTATION = 24;
 export const HISTORY_MIN_INTERVAL_MS = 10000;
@@ -33,10 +37,12 @@ const DATA_FILE = path.join(process.cwd(), 'data.json');
 const LUA_FILE = path.join(process.cwd(), 'roblox-headless-dashboard.lua');
 const REDIS_ACCOUNTS_KEY = 'afk:accounts';
 const REDIS_TRADES_KEY = 'afk:trades';
+const REDIS_MARKET_KEY = 'afk:market_tx';
 
 interface StoreData {
   accounts: Record<string, AccountRecord>;
   trades: TradeRecord[];
+  marketTransactions: MarketTransactionRecord[];
 }
 
 type SseSubscriber = (chunk: string) => void;
@@ -60,11 +66,15 @@ function loadStoreLocal(): StoreData {
       const parsed = JSON.parse(raw) as {
         accounts?: Record<string, AccountRecord>;
         trades?: TradeRecord[];
+        marketTransactions?: MarketTransactionRecord[];
       } | null;
       if (parsed && typeof parsed.accounts === 'object' && parsed.accounts !== null) {
         return {
           accounts: parsed.accounts,
           trades: Array.isArray(parsed.trades) ? parsed.trades.slice(0, MAX_TRADES) : [],
+          marketTransactions: Array.isArray(parsed.marketTransactions)
+            ? parsed.marketTransactions.slice(0, MAX_MARKET_TX)
+            : [],
         };
       }
     }
@@ -72,7 +82,7 @@ function loadStoreLocal(): StoreData {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[store] Gagal membaca data.json, mulai dari kosong:', msg);
   }
-  return { accounts: {}, trades: [] };
+  return { accounts: {}, trades: [], marketTransactions: [] };
 }
 
 function getGlobalState(): GlobalAfkState {
@@ -366,26 +376,56 @@ async function readTradesRedis(limit = MAX_TRADES): Promise<TradeRecord[]> {
   return trades;
 }
 
+async function readMarketTransactionsRedis(
+  limit = MAX_MARKET_TX
+): Promise<MarketTransactionRecord[]> {
+  const raw = await redisCommand<string[] | null>([
+    'LRANGE',
+    REDIS_MARKET_KEY,
+    0,
+    Math.max(0, limit - 1),
+  ]);
+  if (!Array.isArray(raw)) return [];
+  const items: MarketTransactionRecord[] = [];
+  for (const item of raw) {
+    try {
+      const parsed =
+        typeof item === 'string'
+          ? (JSON.parse(item) as MarketTransactionRecord)
+          : (item as MarketTransactionRecord);
+      if (parsed && typeof parsed === 'object') {
+        items.push(parsed);
+      }
+    } catch {
+      // skip corrupt record
+    }
+  }
+  return items;
+}
+
 function getSnapshotLocal(): DashboardSnapshot {
   const { store } = getGlobalState();
   return {
     serverTime: Date.now(),
     accounts: Object.values(store.accounts),
     trades: Array.isArray(store.trades) ? store.trades : [],
+    marketTransactions: Array.isArray(store.marketTransactions) ? store.marketTransactions : [],
     storageMode: 'local',
   };
 }
 
 export async function getSnapshot(): Promise<DashboardSnapshot> {
   if (isRedisConfigured()) {
-    const [accountsMap, trades] = await Promise.all([
+    const [accountsMap, trades, marketTransactions] = await Promise.all([
       readAccountsRedis(),
       readTradesRedis(MAX_TRADES),
+      readMarketTransactionsRedis(MAX_MARKET_TX),
     ]);
     return {
       serverTime: Date.now(),
       accounts: Object.values(accountsMap),
       trades,
+      marketTransactions,
       storageMode: 'redis',
     };
   }
@@ -527,6 +567,129 @@ function buildTradeEntry(
   };
 }
 
+const VALID_MARKET_ACTIONS = new Set<MarketAction>([
+  'listed',
+  'sold',
+  'collected',
+  'reprice',
+  'hidden_cancel',
+  'timeout',
+  'cancelled',
+  'bought',
+]);
+
+function normalizeMarketAction(raw: unknown): MarketAction {
+  const key = String(raw ?? 'listed')
+    .trim()
+    .toLowerCase();
+  if (VALID_MARKET_ACTIONS.has(key as MarketAction)) {
+    return key as MarketAction;
+  }
+  if (key === 'list' || key === 'sell') return 'listed';
+  if (key === 'collect' || key === 'claim') return 'collected';
+  if (key === 'cancel' || key === 'returned') return 'cancelled';
+  if (key === 'hidden' || key === 'undercut') return 'hidden_cancel';
+  if (key === 'unsold_timeout' || key === 'expired') return 'timeout';
+  if (key === 'buy') return 'bought';
+  return 'listed';
+}
+
+function normalizeMarketSummary(raw: unknown, now: number): MarketAccountSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const nonNegInt = (v: unknown) => Math.max(0, Math.floor(toFiniteNumber(v) ?? 0));
+  return {
+    listed: nonNegInt(obj.listed),
+    sold: nonNegInt(obj.sold),
+    collected: nonNegInt(obj.collected),
+    repriced: nonNegInt(obj.repriced ?? obj.reprice),
+    hiddenCancelled: nonNegInt(obj.hiddenCancelled ?? obj.hidden_cancelled ?? obj.hiddenCancel),
+    timedOut: nonNegInt(obj.timedOut ?? obj.timeout ?? obj.timeouts),
+    revenue: nonNegInt(obj.revenue ?? obj.earned ?? obj.soldAmount),
+    openListings: nonNegInt(obj.openListings ?? obj.open),
+    maxListings: Math.max(0, Math.floor(toFiniteNumber(obj.maxListings ?? obj.max) ?? 10)),
+    inboxCount: nonNegInt(obj.inboxCount ?? obj.inbox),
+    updatedAt: now,
+  };
+}
+
+function buildMarketEntries(
+  existingItems: MarketTransactionRecord[],
+  account: { id: string; username: string; displayName: string },
+  rawEvents: Record<string, unknown>[],
+  now: number
+): MarketTransactionRecord[] {
+  if (rawEvents.length === 0) return [];
+  const created: MarketTransactionRecord[] = [];
+  const pool = [...existingItems];
+
+  for (const ev of rawEvents) {
+    const action = normalizeMarketAction(ev.action ?? ev.type ?? ev.what);
+    const fruitName =
+      String(ev.fruitName ?? ev.name ?? ev.fruit ?? 'Fruit').trim() || 'Fruit';
+    const mutation = normalizeMutationLabel(String(ev.mutation ?? 'Normal'));
+    const giantNum = toFiniteNumber(ev.giant);
+    const giant = giantNum !== null && giantNum > 0 ? Math.floor(giantNum) : 0;
+    const currency = String(ev.currency ?? 'Points').trim() || 'Points';
+    const price = Math.max(0, Math.floor(toFiniteNumber(ev.price ?? ev.amount) ?? 0));
+    const marketLowestRaw = toFiniteNumber(ev.marketLowest ?? ev.lowest);
+    const marketLowest =
+      marketLowestRaw !== null && marketLowestRaw >= 0 ? Math.floor(marketLowestRaw) : null;
+    const aheadRaw = toFiniteNumber(ev.ahead);
+    const ahead = aheadRaw !== null && aheadRaw >= 0 ? Math.floor(aheadRaw) : null;
+    const listingId =
+      ev.listingId != null && String(ev.listingId).trim() !== ''
+        ? String(ev.listingId).trim()
+        : ev.id != null && String(ev.id).trim() !== ''
+          ? String(ev.id).trim()
+          : null;
+    const note =
+      ev.note != null && String(ev.note).trim() !== ''
+        ? String(ev.note).trim().slice(0, 180)
+        : undefined;
+    const txKey = ev.txKey != null ? String(ev.txKey).trim() : '';
+    const tsRaw = toFiniteNumber(ev.timestamp);
+    const timestamp = tsRaw !== null ? (tsRaw < 1e12 ? tsRaw * 1000 : tsRaw) : now;
+
+    const dup = pool.find((m) => {
+      if (txKey && m.txKey && m.txKey === txKey) return true;
+      return (
+        m.accountId === account.id &&
+        m.action === action &&
+        m.fruitName.toLowerCase() === fruitName.toLowerCase() &&
+        m.mutation.toLowerCase() === mutation.toLowerCase() &&
+        m.giant === giant &&
+        m.price === price &&
+        Math.abs(m.timestamp - timestamp) < 5000
+      );
+    });
+    if (dup) continue;
+
+    const record: MarketTransactionRecord = {
+      id: `mkt-${timestamp}-${Math.random().toString(36).slice(2, 8)}`,
+      txKey: txKey || undefined,
+      timestamp,
+      action,
+      accountId: account.id,
+      accountUsername: account.username,
+      accountDisplayName: account.displayName,
+      fruitName,
+      mutation,
+      giant,
+      currency,
+      price,
+      marketLowest,
+      ahead,
+      listingId,
+      note,
+    };
+    created.push(record);
+    pool.unshift(record);
+  }
+
+  return created;
+}
+
 export async function handleReport(body: unknown): Promise<void> {
   if (!body || typeof body !== 'object') {
     throw new Error('Body harus berupa object JSON');
@@ -558,6 +721,7 @@ export async function handleReport(body: unknown): Promise<void> {
 
   let prev: AccountRecord | undefined;
   let existingTrades: TradeRecord[] = [];
+  let existingMarketTx: MarketTransactionRecord[] = [];
   let tradeRaw: Record<string, unknown> | null = null;
   if (payload.tradeEvent && typeof payload.tradeEvent === 'object') {
     tradeRaw = payload.tradeEvent as Record<string, unknown>;
@@ -575,10 +739,25 @@ export async function handleReport(body: unknown): Promise<void> {
     tradeRaw = payload.fruit as Record<string, unknown>;
   }
 
+  const marketRaws: Record<string, unknown>[] = [];
+  if (Array.isArray(payload.marketEvents)) {
+    for (const item of payload.marketEvents) {
+      if (item && typeof item === 'object') {
+        marketRaws.push(item as Record<string, unknown>);
+      }
+    }
+  }
+  if (payload.marketEvent && typeof payload.marketEvent === 'object') {
+    marketRaws.push(payload.marketEvent as Record<string, unknown>);
+  }
+
   if (useRedis) {
-    const [prevRaw, recentTrades] = await Promise.all([
+    const [prevRaw, recentTrades, recentMarket] = await Promise.all([
       redisCommand<string | null>(['HGET', REDIS_ACCOUNTS_KEY, id]),
       tradeRaw ? readTradesRedis(40) : Promise.resolve([] as TradeRecord[]),
+      marketRaws.length > 0
+        ? readMarketTransactionsRedis(60)
+        : Promise.resolve([] as MarketTransactionRecord[]),
     ]);
     if (prevRaw) {
       try {
@@ -588,10 +767,12 @@ export async function handleReport(body: unknown): Promise<void> {
       }
     }
     existingTrades = recentTrades;
+    existingMarketTx = recentMarket;
   } else {
     const { store } = getGlobalState();
     prev = store.accounts[id];
     existingTrades = Array.isArray(store.trades) ? store.trades : [];
+    existingMarketTx = Array.isArray(store.marketTransactions) ? store.marketTransactions : [];
   }
 
   const prevStats = (prev && prev.stats) || {};
@@ -685,6 +866,21 @@ export async function handleReport(body: unknown): Promise<void> {
       )
     : null;
 
+  const savedMarketEvents =
+    marketRaws.length > 0
+      ? buildMarketEntries(
+          existingMarketTx,
+          { id, username: accountUsername, displayName: accountDisplayName },
+          marketRaws,
+          now
+        )
+      : [];
+
+  const parsedMarketSummary =
+    payload.marketSummary !== undefined
+      ? normalizeMarketSummary(payload.marketSummary, now)
+      : null;
+
   const inventoryObj =
     payload.inventory && typeof payload.inventory === 'object'
       ? (payload.inventory as Record<string, unknown>)
@@ -762,6 +958,7 @@ export async function handleReport(body: unknown): Promise<void> {
           : lastTradeAtPayload
         : (prev && prev.lastTradeAt) || null,
     fruitInventory: parsedInventory ?? (prev && prev.fruitInventory),
+    marketSummary: parsedMarketSummary ?? (prev && prev.marketSummary),
     stats: nextStats,
     history,
     firstSeen: (prev && prev.firstSeen) || now,
@@ -776,6 +973,12 @@ export async function handleReport(body: unknown): Promise<void> {
       cmds.push(['LPUSH', REDIS_TRADES_KEY, JSON.stringify(savedTrade)]);
       cmds.push(['LTRIM', REDIS_TRADES_KEY, 0, MAX_TRADES - 1]);
     }
+    if (savedMarketEvents.length > 0) {
+      for (const mItem of savedMarketEvents) {
+        cmds.push(['LPUSH', REDIS_MARKET_KEY, JSON.stringify(mItem)]);
+      }
+      cmds.push(['LTRIM', REDIS_MARKET_KEY, 0, MAX_MARKET_TX - 1]);
+    }
     await redisPipeline(cmds);
     return;
   }
@@ -787,6 +990,15 @@ export async function handleReport(body: unknown): Promise<void> {
     store.trades.unshift(savedTrade);
     if (store.trades.length > MAX_TRADES) {
       store.trades.length = MAX_TRADES;
+    }
+  }
+  if (savedMarketEvents.length > 0) {
+    if (!Array.isArray(store.marketTransactions)) store.marketTransactions = [];
+    for (const mItem of savedMarketEvents) {
+      store.marketTransactions.unshift(mItem);
+    }
+    if (store.marketTransactions.length > MAX_MARKET_TX) {
+      store.marketTransactions.length = MAX_MARKET_TX;
     }
   }
   scheduleSaveLocal();
@@ -823,6 +1035,19 @@ export async function buildDemoAccounts(): Promise<void> {
       tradesReceived: 12,
       tradesSent: 0,
       lastTradeAt: now - 45000,
+      marketSummary: {
+        listed: 7,
+        sold: 3,
+        collected: 2,
+        repriced: 1,
+        hiddenCancelled: 1,
+        timedOut: 1,
+        revenue: 245,
+        openListings: 4,
+        maxListings: 10,
+        inboxCount: 0,
+        updatedAt: now,
+      },
       placeId: 123456789,
       jobId: 'demo-storage-01',
       uptimeSec: 12400,
@@ -935,8 +1160,73 @@ export async function buildDemoAccounts(): Promise<void> {
     ],
   };
 
+  const demoMarket: MarketTransactionRecord[] = [
+    {
+      id: `mkt-${now - 20000}-demo1`,
+      timestamp: now - 20000,
+      action: 'sold',
+      accountId: '9990001',
+      accountUsername: 'hextorage',
+      accountDisplayName: 'hextorage',
+      fruitName: 'Crystal Fruit',
+      mutation: 'Void',
+      giant: 0,
+      currency: 'Points',
+      price: 120,
+      marketLowest: 120,
+      note: 'Laku terjual di Market',
+    },
+    {
+      id: `mkt-${now - 75000}-demo2`,
+      timestamp: now - 75000,
+      action: 'reprice',
+      accountId: '9990001',
+      accountUsername: 'hextorage',
+      accountDisplayName: 'hextorage',
+      fruitName: 'Grapes',
+      mutation: 'Normal',
+      giant: 310,
+      currency: 'Points',
+      price: 180,
+      marketLowest: 180,
+      ahead: 4,
+      note: 'Hidden (4 cheaper) -> jual ulang',
+    },
+    {
+      id: `mkt-${now - 140000}-demo3`,
+      timestamp: now - 140000,
+      action: 'timeout',
+      accountId: '9990001',
+      accountUsername: 'hextorage',
+      accountDisplayName: 'hextorage',
+      fruitName: 'Starfruit',
+      mutation: 'Void',
+      giant: 0,
+      currency: 'Points',
+      price: 65,
+      note: 'Tidak laku 300 dtk -> ganti fruit lain',
+    },
+    {
+      id: `mkt-${now - 190000}-demo4`,
+      timestamp: now - 190000,
+      action: 'listed',
+      accountId: '9990001',
+      accountUsername: 'hextorage',
+      accountDisplayName: 'hextorage',
+      fruitName: 'Pineapple',
+      mutation: 'Cosmic',
+      giant: 240,
+      currency: 'Points',
+      price: 95,
+      marketLowest: 95,
+    },
+  ];
+
   if (isRedisConfigured()) {
-    const existingTrades = await readTradesRedis(1);
+    const [existingTrades, existingMarket] = await Promise.all([
+      readTradesRedis(1),
+      readMarketTransactionsRedis(1),
+    ]);
     const cmds: (string | number)[][] = [];
     for (const acc of demo) {
       cmds.push(['HSET', REDIS_ACCOUNTS_KEY, acc.id, JSON.stringify(acc)]);
@@ -944,6 +1234,12 @@ export async function buildDemoAccounts(): Promise<void> {
     if (existingTrades.length === 0) {
       cmds.push(['LPUSH', REDIS_TRADES_KEY, JSON.stringify(demoTrade)]);
       cmds.push(['LTRIM', REDIS_TRADES_KEY, 0, MAX_TRADES - 1]);
+    }
+    if (existingMarket.length === 0) {
+      for (const mItem of demoMarket.slice().reverse()) {
+        cmds.push(['LPUSH', REDIS_MARKET_KEY, JSON.stringify(mItem)]);
+      }
+      cmds.push(['LTRIM', REDIS_MARKET_KEY, 0, MAX_MARKET_TX - 1]);
     }
     await redisPipeline(cmds);
     return;
@@ -955,6 +1251,9 @@ export async function buildDemoAccounts(): Promise<void> {
   }
   if (!Array.isArray(store.trades) || store.trades.length === 0) {
     store.trades = [demoTrade];
+  }
+  if (!Array.isArray(store.marketTransactions) || store.marketTransactions.length === 0) {
+    store.marketTransactions = demoMarket;
   }
   scheduleSaveLocal();
   broadcastUpdate();
@@ -969,6 +1268,20 @@ export async function clearTrades(): Promise<number> {
   const { store } = getGlobalState();
   const count = Array.isArray(store.trades) ? store.trades.length : 0;
   store.trades = [];
+  scheduleSaveLocal();
+  broadcastUpdate();
+  return count;
+}
+
+export async function clearMarketTransactions(): Promise<number> {
+  if (isRedisConfigured()) {
+    const len = await redisCommand<number>(['LLEN', REDIS_MARKET_KEY]);
+    await redisCommand(['DEL', REDIS_MARKET_KEY]);
+    return Number(len) || 0;
+  }
+  const { store } = getGlobalState();
+  const count = Array.isArray(store.marketTransactions) ? store.marketTransactions.length : 0;
+  store.marketTransactions = [];
   scheduleSaveLocal();
   broadcastUpdate();
   return count;
@@ -1031,12 +1344,14 @@ export async function resetAccounts(): Promise<void> {
     await redisPipeline([
       ['DEL', REDIS_ACCOUNTS_KEY],
       ['DEL', REDIS_TRADES_KEY],
+      ['DEL', REDIS_MARKET_KEY],
     ]);
     return;
   }
   const { store } = getGlobalState();
   store.accounts = {};
   store.trades = [];
+  store.marketTransactions = [];
   scheduleSaveLocal();
   broadcastUpdate();
 }
