@@ -1,0 +1,106 @@
+export interface StatEntry {
+  current: number | string;
+  delta: number;
+  start: number | string;
+  sessionGain: number;
+}
+
+export interface HistorySample {
+  t: number;
+  [key: string]: number | string;
+}
+
+export interface TradeFruitItem {
+  name: string;
+  mutation: string;
+  giant: number;
+}
+
+export interface FruitInventoryEntry {
+  mutation: string;
+  count: number;
+  giantCount: number;
+  fruits?: Record<string, number>;
+}
+
+export interface FruitInventorySummary {
+  total: number;
+  mutatedTotal: number;
+  giantTotal: number;
+  byMutation: Record<string, number>;
+  entries: FruitInventoryEntry[];
+  updatedAt: number;
+}
+
+export interface TradeRecord {
+  id: string;
+  txKey?: string;
+  timestamp: number;
+  source: string;
+  direction: 'received' | 'sent';
+  accountId: string;
+  accountUsername: string;
+  accountDisplayName: string;
+  partnerUsername: string;
+  partnerDisplayName?: string;
+  partnerUserId?: number | string | null;
+  points: number;
+  chocolate: number;
+  fruitCount: number;
+  mutatedCount: number;
+  giantCount: number;
+  fruits: TradeFruitItem[];
+  batchCount?: number;
+  summary?: string;
+}
+
+export interface AccountRecord {
+  id: string;
+  userId: number | string;
+  username: string;
+  displayName: string;
+  placeId: number | string | null;
+  jobId: string;
+  uptimeSec: number;
+  headless: boolean;
+  fpsCap: number;
+  role?: 'storage' | 'farm' | string;
+  tradesReceived?: number;
+  tradesSent?: number;
+  lastTradeAt?: number | null;
+  fruitInventory?: FruitInventorySummary;
+  stats: Record<string, StatEntry>;
+  history: HistorySample[];
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface DashboardSnapshot {
+  serverTime: number;
+  accounts: AccountRecord[];
+  trades: TradeRecord[];
+  storageMode?: 'redis' | 'local';
+}
+
+export interface AccountStatus {
+  state: 'online' | 'stale' | 'offline';
+  label: string;
+  age: number;
+}
+
+export type FilterMode = 'all' | 'online' | 'offline';
+
+export type SortMode = 'online' | 'tp-desc' | 'choc-desc' | 'uptime-desc' | 'name-asc';
+
+export interface ServerInfo {
+  port: number;
+  localUrl: string;
+  reportLocalUrl: string;
+  publicUrl: string;
+  reportPublicUrl: string;
+  isCloud: boolean;
+  storageMode: 'redis' | 'local';
+  lanIps: string[];
+  lanUrls: string[];
+  reportLanUrls: string[];
+}
