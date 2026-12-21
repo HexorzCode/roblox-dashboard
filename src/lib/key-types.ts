@@ -6,6 +6,7 @@ export interface KeyUserUsage {
   firstSeenAt: number;
   lastSeenAt: number;
   useCount: number;
+  playedMs?: number;
   offline?: boolean;
 }
 
@@ -15,6 +16,7 @@ export interface KeyUserView {
   firstSeenAt: number;
   lastSeenAt: number;
   useCount: number;
+  playedMs: number;
   active: boolean;
 }
 
@@ -88,6 +90,7 @@ export interface PublicKeyView {
   lastUsername: string | null;
   users: KeyUserView[];
   activeUsersCount: number;
+  totalPlayedMs: number;
   source: 'lootlabs' | 'admin' | 'dev';
 }
 

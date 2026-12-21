@@ -16,6 +16,13 @@ function fmtDate(ms: number | null): string {
   });
 }
 
+function fmtPlayed(ms: number): string {
+  const totalMin = Math.max(0, Math.floor((ms || 0) / 60000));
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return `played ${h}h ${m}m`;
+}
+
 export default function KeyAdminClient() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -561,7 +568,7 @@ export default function KeyAdminClient() {
                 <th>Status</th>
                 <th>Expires</th>
                 <th>HWID</th>
-                <th>Uses / Users</th>
+                <th>Played / Users</th>
                 <th>Note</th>
                 <th>Actions</th>
               </tr>
@@ -604,7 +611,7 @@ export default function KeyAdminClient() {
                     <td>
                       <div className="kx-users-cell">
                         <div className="kx-users-summary">
-                          <span className="mono">{item.useCount}x</span>
+                          <span className="mono">{fmtPlayed(item.totalPlayedMs)}</span>
                           {item.activeUsersCount > 0 && (
                             <span className="kx-pill-ok">{item.activeUsersCount} online</span>
                           )}
@@ -615,11 +622,11 @@ export default function KeyAdminClient() {
                               <span
                                 key={u.username}
                                 className={u.active ? 'kx-user-chip active' : 'kx-user-chip'}
-                                title={`${u.username} • ${u.useCount}x • Last seen: ${fmtDate(u.lastSeenAt)}`}
+                                title={`${u.username} • ${fmtPlayed(u.playedMs)} • ${u.useCount}x • Last seen: ${fmtDate(u.lastSeenAt)}`}
                               >
                                 <span className="kx-user-dot" />
                                 {u.username}
-                                <small>{u.useCount}x</small>
+                                <small>{fmtPlayed(u.playedMs)}</small>
                               </span>
                             ))}
                           </div>

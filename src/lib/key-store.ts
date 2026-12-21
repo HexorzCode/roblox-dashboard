@@ -171,13 +171,15 @@ function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] 
   const entries = rec.users ? Object.values(rec.users) : [];
   if (entries.length === 0 && rec.lastUsername) {
     const seenAt = rec.lastUsedAt ?? rec.createdAt;
+    const estPlayedMs = rec.lastUsedAt ? Math.max(0, rec.lastUsedAt - rec.createdAt) : 0;
     return [
       {
         username: rec.lastUsername,
         userId: null,
-        firstSeenAt: seenAt,
+        firstSeenAt: rec.createdAt,
         lastSeenAt: seenAt,
         useCount: rec.useCount || 1,
+        playedMs: estPlayedMs,
         active: Boolean(
           rec.lastUsedAt &&
             !rec.revoked &&
@@ -190,14 +192,24 @@ function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] 
 
   const keyUsable = !rec.revoked && (rec.expiresAt === null || now < rec.expiresAt);
   return entries
-    .map((u) => ({
-      username: u.username,
-      userId: typeof u.userId === 'number' && Number.isFinite(u.userId) ? u.userId : null,
-      firstSeenAt: u.firstSeenAt || u.lastSeenAt || now,
-      lastSeenAt: u.lastSeenAt || u.firstSeenAt || now,
-      useCount: Number(u.useCount || 1),
-      active: Boolean(keyUsable && !u.offline && now - (u.lastSeenAt || 0) <= ACTIVE_USER_WINDOW_MS),
-    }))
+    .map((u) => {
+      const firstSeenAt = u.firstSeenAt || u.lastSeenAt || now;
+      const lastSeenAt = u.lastSeenAt || firstSeenAt || now;
+      const fallbackPlayedMs = Math.max(0, lastSeenAt - firstSeenAt);
+      const playedMs =
+        typeof u.playedMs === 'number' && Number.isFinite(u.playedMs) && u.playedMs >= 0
+          ? u.playedMs
+          : fallbackPlayedMs;
+      return {
+        username: u.username,
+        userId: typeof u.userId === 'number' && Number.isFinite(u.userId) ? u.userId : null,
+        firstSeenAt,
+        lastSeenAt,
+        useCount: Number(u.useCount || 1),
+        playedMs,
+        active: Boolean(keyUsable && !u.offline && now - lastSeenAt <= ACTIVE_USER_WINDOW_MS),
+      };
+    })
     .sort((a, b) => Number(b.active) - Number(a.active) || b.lastSeenAt - a.lastSeenAt);
 }
 
@@ -205,6 +217,7 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
   const expired = rec.expiresAt !== null && now >= rec.expiresAt;
   const users = buildPublicUserList(rec, now);
   const activeUsersCount = users.reduce((acc, u) => acc + (u.active ? 1 : 0), 0);
+  const totalPlayedMs = users.reduce((acc, u) => acc + (u.playedMs || 0), 0);
   return {
     key: rec.key,
     kind: rec.kind,
@@ -220,6 +233,7 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
     lastUsername: rec.lastUsername,
     users,
     activeUsersCount,
+    totalPlayedMs,
     source: rec.source,
   };
 }
@@ -692,6 +706,17 @@ export async function verifyLicenseKey(opts: {
         prevUser.offline = true;
       }
     } else if (prevUser) {
+      const prevSeen = prevUser.lastSeenAt || prevUser.firstSeenAt || now;
+      const basePlayed =
+        typeof prevUser.playedMs === 'number' && Number.isFinite(prevUser.playedMs)
+          ? prevUser.playedMs
+          : Math.max(0, prevSeen - (prevUser.firstSeenAt || prevSeen));
+      const deltaMs = now - prevSeen;
+      if (!prevUser.offline && deltaMs > 0 && deltaMs <= ACTIVE_USER_WINDOW_MS * 2.5) {
+        prevUser.playedMs = basePlayed + deltaMs;
+      } else {
+        prevUser.playedMs = basePlayed;
+      }
       prevUser.username = cleanUsername;
       if (validUserId !== null) prevUser.userId = validUserId;
       prevUser.lastSeenAt = now;
@@ -706,6 +731,7 @@ export async function verifyLicenseKey(opts: {
         firstSeenAt: now,
         lastSeenAt: now,
         useCount: 1,
+        playedMs: 0,
         offline: false,
       };
     }
