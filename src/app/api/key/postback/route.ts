@@ -21,15 +21,19 @@ export async function GET(req: Request) {
       }
     }
 
-    const puid = (
-      url.searchParams.get('puid') ||
-      url.searchParams.get('click_id') ||
-      url.searchParams.get('sid') ||
-      ''
-    ).trim();
+    const candidates = [
+      url.searchParams.get('click_id'),
+      url.searchParams.get('puid'),
+      url.searchParams.get('sid'),
+    ]
+      .map((v) => (v || '').trim())
+      .filter((v) => Boolean(v) && !v.startsWith('{'));
+
+    const puid =
+      candidates.find((v) => /^[a-f0-9]{16,64}$/i.test(v)) || candidates[0] || '';
 
     if (!puid) {
-      return jsonResponse({ ok: false, error: 'Missing puid parameter.' }, 400);
+      return jsonResponse({ ok: false, error: 'Missing click_id / puid parameter.' }, 400);
     }
 
     const ok = await markChallengePostbackVerified(puid);

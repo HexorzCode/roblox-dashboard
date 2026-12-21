@@ -292,7 +292,7 @@ export default function KeyAdminClient() {
   }
 
   const postbackTemplate = config
-    ? `${config.publicSiteUrl}/api/key/postback?puid={CLICK_ID}&secret=<LOOTLABS_POSTBACK_SECRET>`
+    ? `${config.publicSiteUrl}/api/key/postback?secret=<LOOTLABS_POSTBACK_SECRET>`
     : '';
   const getKeyUrl = config ? `${config.publicSiteUrl}/key` : '';
   const verifyUrl = config ? `${config.publicSiteUrl}/api/key/verify` : '';
