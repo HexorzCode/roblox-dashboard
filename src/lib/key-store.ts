@@ -7,6 +7,8 @@ import type {
   KeyConfigStatus,
   KeyKind,
   KeyStats,
+  KeyUserUsage,
+  KeyUserView,
   LicenseKeyRecord,
   PublicKeyView,
   VerifyKeyResult,
@@ -22,6 +24,8 @@ const REDIS_LAST_POSTBACK_KEY = 'hxkey:last_postback';
 const LOCAL_FILE_PATH = path.join(process.cwd(), 'keys-data.json');
 const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 min
 const MIN_CLAIM_ELAPSED_MS_NO_POSTBACK = 10 * 1000;
+const ACTIVE_USER_WINDOW_MS = 2 * 60 * 1000; // 2 min (watchdog pings every 45s)
+const MAX_STORED_USERS_PER_KEY = 50;
 
 interface LocalKeyDb {
   keys: Record<string, LicenseKeyRecord>;
@@ -163,8 +167,44 @@ async function writeLocalDb(db: LocalKeyDb): Promise<void> {
   await fs.writeFile(LOCAL_FILE_PATH, JSON.stringify(db, null, 2), 'utf8');
 }
 
+function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] {
+  const entries = rec.users ? Object.values(rec.users) : [];
+  if (entries.length === 0 && rec.lastUsername) {
+    const seenAt = rec.lastUsedAt ?? rec.createdAt;
+    return [
+      {
+        username: rec.lastUsername,
+        userId: null,
+        firstSeenAt: seenAt,
+        lastSeenAt: seenAt,
+        useCount: rec.useCount || 1,
+        active: Boolean(
+          rec.lastUsedAt &&
+            !rec.revoked &&
+            (rec.expiresAt === null || now < rec.expiresAt) &&
+            now - rec.lastUsedAt <= ACTIVE_USER_WINDOW_MS
+        ),
+      },
+    ];
+  }
+
+  const keyUsable = !rec.revoked && (rec.expiresAt === null || now < rec.expiresAt);
+  return entries
+    .map((u) => ({
+      username: u.username,
+      userId: typeof u.userId === 'number' && Number.isFinite(u.userId) ? u.userId : null,
+      firstSeenAt: u.firstSeenAt || u.lastSeenAt || now,
+      lastSeenAt: u.lastSeenAt || u.firstSeenAt || now,
+      useCount: Number(u.useCount || 1),
+      active: Boolean(keyUsable && !u.offline && now - (u.lastSeenAt || 0) <= ACTIVE_USER_WINDOW_MS),
+    }))
+    .sort((a, b) => Number(b.active) - Number(a.active) || b.lastSeenAt - a.lastSeenAt);
+}
+
 function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
   const expired = rec.expiresAt !== null && now >= rec.expiresAt;
+  const users = buildPublicUserList(rec, now);
+  const activeUsersCount = users.reduce((acc, u) => acc + (u.active ? 1 : 0), 0);
   return {
     key: rec.key,
     kind: rec.kind,
@@ -178,6 +218,8 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
     lastUsedAt: rec.lastUsedAt,
     useCount: rec.useCount,
     lastUsername: rec.lastUsername,
+    users,
+    activeUsersCount,
     source: rec.source,
   };
 }
@@ -366,7 +408,9 @@ export async function listAllKeysAndStats(): Promise<{ keys: PublicKeyView[]; st
   let activeVipKeys = 0;
   let expiredKeys = 0;
   let revokedKeys = 0;
+  let activeUsersNow = 0;
   for (const v of views) {
+    activeUsersNow += v.activeUsersCount;
     if (v.revoked) {
       revokedKeys += 1;
     } else if (v.expired) {
@@ -389,6 +433,7 @@ export async function listAllKeysAndStats(): Promise<{ keys: PublicKeyView[]; st
       totalClaims: rawStats.totalClaims,
       totalVerifications: rawStats.totalVerifications,
       totalPostbacks: rawStats.totalPostbacks,
+      activeUsersNow,
     },
   };
 }
@@ -573,6 +618,9 @@ export async function verifyLicenseKey(opts: {
   key: string;
   hwid: string;
   username?: string;
+  userId?: number | null;
+  heartbeat?: boolean;
+  offline?: boolean;
 }): Promise<VerifyKeyResult> {
   const key = normalizeKey(opts.key || '');
   if (!key) {
@@ -614,13 +662,75 @@ export async function verifyLicenseKey(opts: {
     }
   }
 
-  rec.lastUsedAt = now;
-  rec.useCount = (rec.useCount || 0) + 1;
-  if (opts.username) {
-    rec.lastUsername = opts.username.trim().slice(0, 40);
+  const cleanUsername = (opts.username || '').trim().slice(0, 40);
+  const validUserId =
+    typeof opts.userId === 'number' && Number.isFinite(opts.userId) && opts.userId > 0
+      ? Math.floor(opts.userId)
+      : null;
+
+  if (!rec.users || typeof rec.users !== 'object') {
+    rec.users = {};
+    if (rec.lastUsername) {
+      const legacyKey = rec.lastUsername.trim().toLowerCase();
+      if (legacyKey) {
+        rec.users[legacyKey] = {
+          username: rec.lastUsername,
+          userId: null,
+          firstSeenAt: rec.lastUsedAt ?? rec.createdAt,
+          lastSeenAt: rec.lastUsedAt ?? rec.createdAt,
+          useCount: rec.useCount || 1,
+        };
+      }
+    }
+  }
+
+  if (cleanUsername) {
+    const userKey = cleanUsername.toLowerCase();
+    const prevUser: KeyUserUsage | undefined = rec.users[userKey];
+    if (opts.offline) {
+      if (prevUser) {
+        prevUser.offline = true;
+      }
+    } else if (prevUser) {
+      prevUser.username = cleanUsername;
+      if (validUserId !== null) prevUser.userId = validUserId;
+      prevUser.lastSeenAt = now;
+      prevUser.offline = false;
+      if (!opts.heartbeat) {
+        prevUser.useCount = (prevUser.useCount || 0) + 1;
+      }
+    } else {
+      rec.users[userKey] = {
+        username: cleanUsername,
+        userId: validUserId,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        useCount: 1,
+        offline: false,
+      };
+    }
+
+    const keysList = Object.keys(rec.users);
+    if (keysList.length > MAX_STORED_USERS_PER_KEY) {
+      const sorted = Object.entries(rec.users)
+        .sort((a, b) => (b[1].lastSeenAt || 0) - (a[1].lastSeenAt || 0))
+        .slice(0, MAX_STORED_USERS_PER_KEY);
+      rec.users = Object.fromEntries(sorted);
+    }
+
+    if (!opts.offline) {
+      rec.lastUsername = cleanUsername;
+    }
+  }
+
+  if (!opts.offline) {
+    rec.lastUsedAt = now;
+    if (!opts.heartbeat) {
+      rec.useCount = (rec.useCount || 0) + 1;
+      await incrStat('totalVerifications');
+    }
   }
   await saveKeyRecord(rec);
-  await incrStat('totalVerifications');
 
   return {
     valid: true,

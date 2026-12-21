@@ -93,6 +93,16 @@ export default function KeyAdminClient() {
     })();
   }, [loadData]);
 
+  useEffect(() => {
+    if (!authenticated) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadData();
+      }
+    }, 20000);
+    return () => window.clearInterval(id);
+  }, [authenticated, loadData]);
+
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setLoggingIn(true);
@@ -233,7 +243,8 @@ export default function KeyAdminClient() {
       return (
         k.key.toLowerCase().includes(q) ||
         k.note.toLowerCase().includes(q) ||
-        (k.lastUsername || '').toLowerCase().includes(q)
+        (k.lastUsername || '').toLowerCase().includes(q) ||
+        (k.users || []).some((u) => u.username.toLowerCase().includes(q))
       );
     });
   }, [keys, filter, search]);
@@ -356,6 +367,10 @@ export default function KeyAdminClient() {
         <div className="kx-stat-card">
           <span>Verifications</span>
           <strong className="mono">{stats?.totalVerifications ?? 0}</strong>
+        </div>
+        <div className="kx-stat-card">
+          <span>Active Users Now</span>
+          <strong className="mono kx-green">{stats?.activeUsersNow ?? 0}</strong>
         </div>
       </section>
 
@@ -546,7 +561,7 @@ export default function KeyAdminClient() {
                 <th>Status</th>
                 <th>Expires</th>
                 <th>HWID</th>
-                <th>Uses / User</th>
+                <th>Uses / Users</th>
                 <th>Note</th>
                 <th>Actions</th>
               </tr>
@@ -587,7 +602,29 @@ export default function KeyAdminClient() {
                           : 'Unbound'}
                     </td>
                     <td>
-                      {item.useCount}x {item.lastUsername ? `(${item.lastUsername})` : ''}
+                      <div className="kx-users-cell">
+                        <div className="kx-users-summary">
+                          <span className="mono">{item.useCount}x</span>
+                          {item.activeUsersCount > 0 && (
+                            <span className="kx-pill-ok">{item.activeUsersCount} online</span>
+                          )}
+                        </div>
+                        {item.users && item.users.length > 0 && (
+                          <div className="kx-users-list">
+                            {item.users.map((u) => (
+                              <span
+                                key={u.username}
+                                className={u.active ? 'kx-user-chip active' : 'kx-user-chip'}
+                                title={`${u.username} • ${u.useCount}x • Last seen: ${fmtDate(u.lastSeenAt)}`}
+                              >
+                                <span className="kx-user-dot" />
+                                {u.username}
+                                <small>{u.useCount}x</small>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td>{item.note || '—'}</td>
                     <td>

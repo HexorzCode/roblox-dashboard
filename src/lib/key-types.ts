@@ -1,5 +1,23 @@
 export type KeyKind = 'free' | 'vip';
 
+export interface KeyUserUsage {
+  username: string;
+  userId?: number | null;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  useCount: number;
+  offline?: boolean;
+}
+
+export interface KeyUserView {
+  username: string;
+  userId: number | null;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  useCount: number;
+  active: boolean;
+}
+
 export interface LicenseKeyRecord {
   key: string;
   kind: KeyKind;
@@ -12,6 +30,7 @@ export interface LicenseKeyRecord {
   lastUsedAt: number | null;
   useCount: number;
   lastUsername: string | null;
+  users?: Record<string, KeyUserUsage>;
   source: 'lootlabs' | 'admin' | 'dev';
 }
 
@@ -38,6 +57,7 @@ export interface KeyStats {
   totalClaims: number;
   totalVerifications: number;
   totalPostbacks: number;
+  activeUsersNow?: number;
 }
 
 export interface KeyConfigStatus {
@@ -66,6 +86,8 @@ export interface PublicKeyView {
   lastUsedAt: number | null;
   useCount: number;
   lastUsername: string | null;
+  users: KeyUserView[];
+  activeUsersCount: number;
   source: 'lootlabs' | 'admin' | 'dev';
 }
 
