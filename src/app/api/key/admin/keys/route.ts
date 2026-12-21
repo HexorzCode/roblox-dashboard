@@ -4,6 +4,7 @@ import {
   createLicenseKey,
   formatPublicKey,
   getKeyConfigStatus,
+  getPostbackDebug,
   listAllKeysAndStats,
 } from '@/lib/key-store';
 import type { KeyKind } from '@/lib/key-types';
@@ -15,8 +16,14 @@ export async function GET(req: Request) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
   }
   try {
-    const data = await listAllKeysAndStats();
-    const config = getKeyConfigStatus(req);
+    const [data, lastPostbackDebug] = await Promise.all([
+      listAllKeysAndStats(),
+      getPostbackDebug(),
+    ]);
+    const config = {
+      ...getKeyConfigStatus(req),
+      lastPostbackDebug,
+    };
     return jsonResponse({
       ...data,
       config,

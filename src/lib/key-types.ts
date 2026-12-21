@@ -50,6 +50,7 @@ export interface KeyConfigStatus {
   lootlabsApiTokenSet: boolean;
   lootlabsPostbackSecretSet: boolean;
   lootlabsRequirePostback: boolean;
+  lastPostbackDebug?: string | null;
 }
 
 export interface PublicKeyView {

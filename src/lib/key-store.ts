@@ -17,10 +17,11 @@ const REDIS_KEY_PREFIX = 'hxkey:key:';
 const REDIS_SID_PREFIX = 'hxkey:sid:';
 const REDIS_RL_PREFIX = 'hxkey:rl:';
 const REDIS_STATS_KEY = 'hxkey:stats';
+const REDIS_LAST_POSTBACK_KEY = 'hxkey:last_postback';
 
 const LOCAL_FILE_PATH = path.join(process.cwd(), 'keys-data.json');
 const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 min
-const MIN_CLAIM_ELAPSED_MS_NO_POSTBACK = 8 * 1000;
+const MIN_CLAIM_ELAPSED_MS_NO_POSTBACK = 10 * 1000;
 
 interface LocalKeyDb {
   keys: Record<string, LicenseKeyRecord>;
@@ -459,6 +460,25 @@ async function saveChallenge(rec: KeyChallengeRecord): Promise<void> {
   const db = await readLocalDb();
   db.challenges[rec.sid] = rec;
   await writeLocalDb(db);
+}
+
+let localLastPostbackDebug: string | null = null;
+
+export async function recordPostbackDebug(summary: string): Promise<void> {
+  const clean = summary.slice(0, 240);
+  if (isRedisConfigured()) {
+    await redisCommand(['SET', REDIS_LAST_POSTBACK_KEY, clean, 'EX', 86400]).catch(() => undefined);
+    return;
+  }
+  localLastPostbackDebug = clean;
+}
+
+export async function getPostbackDebug(): Promise<string | null> {
+  if (isRedisConfigured()) {
+    const val = await redisCommand<string | null>(['GET', REDIS_LAST_POSTBACK_KEY]).catch(() => null);
+    return val || null;
+  }
+  return localLastPostbackDebug;
 }
 
 export async function markChallengePostbackVerified(sid: string): Promise<boolean> {

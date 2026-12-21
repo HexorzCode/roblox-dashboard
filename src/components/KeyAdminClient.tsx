@@ -476,7 +476,13 @@ export default function KeyAdminClient() {
             <div className="kx-env-item">
               <span>Require Postback</span>
               <span className={config?.lootlabsRequirePostback ? 'kx-pill-ok' : 'kx-pill-muted'}>
-                {config?.lootlabsRequirePostback ? 'ON (Strict)' : 'OFF'}
+                {config?.lootlabsRequirePostback ? 'ON (Strict)' : 'OFF (url_encryptor + 10s)'}
+              </span>
+            </div>
+            <div className="kx-env-item">
+              <span>Last Postback Hit</span>
+              <span className="mono" style={{ fontSize: 11, color: '#cbd5e1' }}>
+                {config?.lastPostbackDebug || 'None received yet'}
               </span>
             </div>
           </div>
