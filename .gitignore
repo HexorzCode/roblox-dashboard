@@ -7,4 +7,5 @@ out/
 .env.local
 .env.*.local
 data.json
+keys-data.json
 *.tsbuildinfo

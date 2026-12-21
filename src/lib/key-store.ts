@@ -1,0 +1,617 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { isRedisConfigured, redisCommand, redisPipeline } from './redis';
+import type {
+  KeyChallengeRecord,
+  KeyConfigStatus,
+  KeyKind,
+  KeyStats,
+  LicenseKeyRecord,
+  PublicKeyView,
+  VerifyKeyResult,
+} from './key-types';
+
+const REDIS_KEYS_SET = 'hxkey:all';
+const REDIS_KEY_PREFIX = 'hxkey:key:';
+const REDIS_SID_PREFIX = 'hxkey:sid:';
+const REDIS_RL_PREFIX = 'hxkey:rl:';
+const REDIS_STATS_KEY = 'hxkey:stats';
+
+const LOCAL_FILE_PATH = path.join(process.cwd(), 'keys-data.json');
+const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 min
+const MIN_CLAIM_ELAPSED_MS_NO_POSTBACK = 8 * 1000;
+
+interface LocalKeyDb {
+  keys: Record<string, LicenseKeyRecord>;
+  challenges: Record<string, KeyChallengeRecord>;
+  stats: {
+    totalClaims: number;
+    totalVerifications: number;
+    totalPostbacks: number;
+  };
+}
+
+const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function getSessionSecret(): string {
+  const raw = (process.env.KEY_SESSION_SECRET || '').trim();
+  if (raw.length >= 16) return raw;
+  // Derive a stable fallback from admin password + runtime hint only for local/dev safety
+  const fallback = (process.env.KEY_ADMIN_PASSWORD || '').trim();
+  if (fallback) {
+    return crypto.createHash('sha256').update(`hxkey:${fallback}`).digest('hex');
+  }
+  return 'hexahub-v2-dev-secret-change-me-in-vercel';
+}
+
+export function getDefaultTtlHours(): number {
+  const n = Number(process.env.KEY_DEFAULT_TTL_HOURS || '12');
+  if (!Number.isFinite(n) || n <= 0) return 12;
+  return Math.min(24 * 30, Math.max(1, Math.round(n)));
+}
+
+export function isRequirePostback(): boolean {
+  const raw = (process.env.LOOTLABS_REQUIRE_POSTBACK ?? '').trim().toLowerCase();
+  if (raw === '0' || raw === 'false' || raw === 'no') return false;
+  if (raw === '1' || raw === 'true' || raw === 'yes') return true;
+  // Default: require postback whenever a postback secret is configured
+  return Boolean((process.env.LOOTLABS_POSTBACK_SECRET || '').trim());
+}
+
+export function resolvePublicSiteUrl(req?: Request): string {
+  const envUrl = (process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl) return envUrl;
+  if (req) {
+    const proto = req.headers.get('x-forwarded-proto') || 'http';
+    const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || 'localhost:3456';
+    return `${proto}://${host}`.replace(/\/+$/, '');
+  }
+  return 'http://localhost:3456';
+}
+
+export function getKeyConfigStatus(req?: Request): KeyConfigStatus {
+  return {
+    storageMode: isRedisConfigured() ? 'redis' : 'local',
+    adminPasswordSet: Boolean((process.env.KEY_ADMIN_PASSWORD || '').trim()),
+    sessionSecretSet: (process.env.KEY_SESSION_SECRET || '').trim().length >= 16,
+    defaultTtlHours: getDefaultTtlHours(),
+    publicSiteUrl: resolvePublicSiteUrl(req),
+    lootlabsBaseLinkSet: Boolean((process.env.LOOTLABS_BASE_LINK || '').trim()),
+    lootlabsApiTokenSet: Boolean((process.env.LOOTLABS_API_TOKEN || '').trim()),
+    lootlabsPostbackSecretSet: Boolean((process.env.LOOTLABS_POSTBACK_SECRET || '').trim()),
+    lootlabsRequirePostback: isRequirePostback(),
+  };
+}
+
+export function getClientIp(req: Request): string {
+  const fwd = req.headers.get('x-forwarded-for');
+  if (fwd) {
+    const first = fwd.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  const real = req.headers.get('x-real-ip')?.trim();
+  if (real) return real;
+  return 'unknown';
+}
+
+export function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+export function hmacHex(input: string): string {
+  return crypto.createHmac('sha256', getSessionSecret()).update(input).digest('hex');
+}
+
+export function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+export function normalizeKey(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, '');
+}
+
+export function generateKeyString(prefix: 'HX2' | 'VIP'): string {
+  const bytes = crypto.randomBytes(12);
+  const chars: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    chars.push(KEY_ALPHABET[bytes[i] % KEY_ALPHABET.length]);
+  }
+  const body = chars.join('');
+  return `${prefix}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Local JSON fallback (for `next dev` without Upstash Redis)
+// ---------------------------------------------------------------------------
+
+async function readLocalDb(): Promise<LocalKeyDb> {
+  try {
+    const raw = await fs.readFile(LOCAL_FILE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<LocalKeyDb>;
+    return {
+      keys: parsed.keys && typeof parsed.keys === 'object' ? parsed.keys : {},
+      challenges:
+        parsed.challenges && typeof parsed.challenges === 'object' ? parsed.challenges : {},
+      stats: {
+        totalClaims: Number(parsed.stats?.totalClaims || 0),
+        totalVerifications: Number(parsed.stats?.totalVerifications || 0),
+        totalPostbacks: Number(parsed.stats?.totalPostbacks || 0),
+      },
+    };
+  } catch {
+    return {
+      keys: {},
+      challenges: {},
+      stats: { totalClaims: 0, totalVerifications: 0, totalPostbacks: 0 },
+    };
+  }
+}
+
+async function writeLocalDb(db: LocalKeyDb): Promise<void> {
+  // Prune expired challenges automatically
+  const now = Date.now();
+  for (const [sid, ch] of Object.entries(db.challenges)) {
+    if (now > ch.expiresAt + 60_000) {
+      delete db.challenges[sid];
+    }
+  }
+  await fs.writeFile(LOCAL_FILE_PATH, JSON.stringify(db, null, 2), 'utf8');
+}
+
+function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
+  const expired = rec.expiresAt !== null && now >= rec.expiresAt;
+  return {
+    key: rec.key,
+    kind: rec.kind,
+    createdAt: rec.createdAt,
+    expiresAt: rec.expiresAt,
+    revoked: rec.revoked,
+    expired,
+    note: rec.note,
+    bindHwid: rec.bindHwid,
+    hwidBound: Boolean(rec.hwidHash),
+    lastUsedAt: rec.lastUsedAt,
+    useCount: rec.useCount,
+    lastUsername: rec.lastUsername,
+    source: rec.source,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rate Limiting (simple fixed-window per bucket)
+// ---------------------------------------------------------------------------
+
+const localRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export async function checkRateLimit(
+  bucket: string,
+  limit: number,
+  windowSec: number
+): Promise<boolean> {
+  if (isRedisConfigured()) {
+    const k = `${REDIS_RL_PREFIX}${bucket}`;
+    const countRaw = await redisCommand<number>(['INCR', k]);
+    const count = Number(countRaw || 0);
+    if (count === 1) {
+      await redisCommand(['EXPIRE', k, windowSec]);
+    }
+    return count <= limit;
+  }
+
+  const now = Date.now();
+  const cur = localRateBuckets.get(bucket);
+  if (!cur || now >= cur.resetAt) {
+    localRateBuckets.set(bucket, { count: 1, resetAt: now + windowSec * 1000 });
+    return true;
+  }
+  cur.count += 1;
+  return cur.count <= limit;
+}
+
+// ---------------------------------------------------------------------------
+// Stats helpers
+// ---------------------------------------------------------------------------
+
+async function incrStat(field: 'totalClaims' | 'totalVerifications' | 'totalPostbacks'): Promise<void> {
+  if (isRedisConfigured()) {
+    await redisCommand(['HINCRBY', REDIS_STATS_KEY, field, 1]);
+    return;
+  }
+  const db = await readLocalDb();
+  db.stats[field] += 1;
+  await writeLocalDb(db);
+}
+
+async function getRawStats(): Promise<{
+  totalClaims: number;
+  totalVerifications: number;
+  totalPostbacks: number;
+}> {
+  if (isRedisConfigured()) {
+    const raw = await redisCommand<unknown>(['HGETALL', REDIS_STATS_KEY]);
+    const out = { totalClaims: 0, totalVerifications: 0, totalPostbacks: 0 };
+    if (Array.isArray(raw)) {
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        const k = String(raw[i]);
+        const v = Number(raw[i + 1] || 0);
+        if (k === 'totalClaims' || k === 'totalVerifications' || k === 'totalPostbacks') {
+          out[k] = v;
+        }
+      }
+    }
+    return out;
+  }
+  const db = await readLocalDb();
+  return db.stats;
+}
+
+// ---------------------------------------------------------------------------
+// Key CRUD
+// ---------------------------------------------------------------------------
+
+export async function saveKeyRecord(rec: LicenseKeyRecord): Promise<void> {
+  if (isRedisConfigured()) {
+    const rk = `${REDIS_KEY_PREFIX}${rec.key}`;
+    await redisPipeline([
+      ['SET', rk, JSON.stringify(rec)],
+      ['SADD', REDIS_KEYS_SET, rec.key],
+    ]);
+    return;
+  }
+  const db = await readLocalDb();
+  db.keys[rec.key] = rec;
+  await writeLocalDb(db);
+}
+
+export async function getKeyRecord(keyRaw: string): Promise<LicenseKeyRecord | null> {
+  const key = normalizeKey(keyRaw);
+  if (!key) return null;
+  if (isRedisConfigured()) {
+    const raw = await redisCommand<string | null>(['GET', `${REDIS_KEY_PREFIX}${key}`]);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as LicenseKeyRecord;
+    } catch {
+      return null;
+    }
+  }
+  const db = await readLocalDb();
+  return db.keys[key] ?? null;
+}
+
+export async function deleteKeyRecord(keyRaw: string): Promise<boolean> {
+  const key = normalizeKey(keyRaw);
+  if (!key) return false;
+  if (isRedisConfigured()) {
+    const res = await redisPipeline([
+      ['DEL', `${REDIS_KEY_PREFIX}${key}`],
+      ['SREM', REDIS_KEYS_SET, key],
+    ]);
+    return Number(res[0] || 0) > 0;
+  }
+  const db = await readLocalDb();
+  if (!db.keys[key]) return false;
+  delete db.keys[key];
+  await writeLocalDb(db);
+  return true;
+}
+
+export async function createLicenseKey(opts: {
+  kind: KeyKind;
+  ttlHours: number | null;
+  note?: string;
+  bindHwid?: boolean;
+  source: 'lootlabs' | 'admin' | 'dev';
+}): Promise<LicenseKeyRecord> {
+  const prefix = opts.kind === 'vip' ? 'VIP' : 'HX2';
+  let key = generateKeyString(prefix);
+  for (let i = 0; i < 5; i++) {
+    const exists = await getKeyRecord(key);
+    if (!exists) break;
+    key = generateKeyString(prefix);
+  }
+  const now = Date.now();
+  const expiresAt = opts.ttlHours === null ? null : now + Math.round(opts.ttlHours * 3600 * 1000);
+  const rec: LicenseKeyRecord = {
+    key,
+    kind: opts.kind,
+    createdAt: now,
+    expiresAt,
+    revoked: false,
+    note: (opts.note || '').trim().slice(0, 120),
+    bindHwid: opts.bindHwid ?? true,
+    hwidHash: null,
+    lastUsedAt: null,
+    useCount: 0,
+    lastUsername: null,
+    source: opts.source,
+  };
+  await saveKeyRecord(rec);
+  return rec;
+}
+
+export async function listAllKeysAndStats(): Promise<{ keys: PublicKeyView[]; stats: KeyStats }> {
+  const now = Date.now();
+  let records: LicenseKeyRecord[] = [];
+  if (isRedisConfigured()) {
+    const members = (await redisCommand<string[]>(['SMEMBERS', REDIS_KEYS_SET])) || [];
+    if (members.length > 0) {
+      const raws = await redisPipeline<string | null>(
+        members.map((k) => ['GET', `${REDIS_KEY_PREFIX}${k}`])
+      );
+      for (const raw of raws) {
+        if (!raw) continue;
+        try {
+          records.push(JSON.parse(raw) as LicenseKeyRecord);
+        } catch {
+          // ignore corrupt entry
+        }
+      }
+    }
+  } else {
+    const db = await readLocalDb();
+    records = Object.values(db.keys);
+  }
+
+  records.sort((a, b) => b.createdAt - a.createdAt);
+  const views = records.map((r) => toPublicView(r, now));
+  const rawStats = await getRawStats();
+
+  let activeFreeKeys = 0;
+  let activeVipKeys = 0;
+  let expiredKeys = 0;
+  let revokedKeys = 0;
+  for (const v of views) {
+    if (v.revoked) {
+      revokedKeys += 1;
+    } else if (v.expired) {
+      expiredKeys += 1;
+    } else if (v.kind === 'vip') {
+      activeVipKeys += 1;
+    } else {
+      activeFreeKeys += 1;
+    }
+  }
+
+  return {
+    keys: views,
+    stats: {
+      totalKeys: views.length,
+      activeFreeKeys,
+      activeVipKeys,
+      expiredKeys,
+      revokedKeys,
+      totalClaims: rawStats.totalClaims,
+      totalVerifications: rawStats.totalVerifications,
+      totalPostbacks: rawStats.totalPostbacks,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Challenge Sessions (LootLabs anti-bypass flow)
+// ---------------------------------------------------------------------------
+
+export async function createChallenge(
+  ip: string,
+  mode: 'lootlabs' | 'dev'
+): Promise<KeyChallengeRecord> {
+  const sid = crypto.randomBytes(16).toString('hex');
+  const now = Date.now();
+  const ttlHours = getDefaultTtlHours();
+  const claimToken = hmacHex(`claim:${sid}:${now}`).slice(0, 32);
+  const rec: KeyChallengeRecord = {
+    sid,
+    createdAt: now,
+    expiresAt: now + CHALLENGE_TTL_MS,
+    ipHash: sha256Hex(`ip:${ip}`),
+    claimToken,
+    verifiedByPostback: false,
+    postbackAt: null,
+    claimedKey: null,
+    claimedAt: null,
+    ttlHours,
+    mode,
+  };
+
+  if (isRedisConfigured()) {
+    await redisCommand([
+      'SET',
+      `${REDIS_SID_PREFIX}${sid}`,
+      JSON.stringify(rec),
+      'EX',
+      Math.ceil(CHALLENGE_TTL_MS / 1000) + 60,
+    ]);
+  } else {
+    const db = await readLocalDb();
+    db.challenges[sid] = rec;
+    await writeLocalDb(db);
+  }
+  return rec;
+}
+
+export async function getChallenge(sid: string): Promise<KeyChallengeRecord | null> {
+  const clean = sid.trim();
+  if (!/^[a-f0-9]{16,64}$/i.test(clean)) return null;
+  if (isRedisConfigured()) {
+    const raw = await redisCommand<string | null>(['GET', `${REDIS_SID_PREFIX}${clean}`]);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as KeyChallengeRecord;
+    } catch {
+      return null;
+    }
+  }
+  const db = await readLocalDb();
+  return db.challenges[clean] ?? null;
+}
+
+async function saveChallenge(rec: KeyChallengeRecord): Promise<void> {
+  const remainingSec = Math.max(60, Math.ceil((rec.expiresAt - Date.now()) / 1000) + 60);
+  if (isRedisConfigured()) {
+    await redisCommand(['SET', `${REDIS_SID_PREFIX}${rec.sid}`, JSON.stringify(rec), 'EX', remainingSec]);
+    return;
+  }
+  const db = await readLocalDb();
+  db.challenges[rec.sid] = rec;
+  await writeLocalDb(db);
+}
+
+export async function markChallengePostbackVerified(sid: string): Promise<boolean> {
+  const rec = await getChallenge(sid);
+  if (!rec) return false;
+  if (Date.now() > rec.expiresAt) return false;
+  if (!rec.verifiedByPostback) {
+    rec.verifiedByPostback = true;
+    rec.postbackAt = Date.now();
+    await saveChallenge(rec);
+    await incrStat('totalPostbacks');
+  }
+  return true;
+}
+
+export async function claimChallengeKey(opts: {
+  sid: string;
+  token: string;
+  ip: string;
+}): Promise<
+  | { ok: true; key: string; expiresAt: number | null; alreadyClaimed: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  const rec = await getChallenge(opts.sid);
+  if (!rec) {
+    return { ok: false, status: 404, error: 'Session tidak ditemukan atau sudah kedaluwarsa.' };
+  }
+  if (Date.now() > rec.expiresAt) {
+    return { ok: false, status: 410, error: 'Session sudah kedaluwarsa. Silakan ulangi Get Key.' };
+  }
+  if (!opts.token || !safeEqual(opts.token.trim(), rec.claimToken)) {
+    return { ok: false, status: 403, error: 'Token klaim tidak valid.' };
+  }
+
+  // Return already-issued key for idempotent refresh of the claim page
+  if (rec.claimedKey) {
+    const existing = await getKeyRecord(rec.claimedKey);
+    if (existing) {
+      return {
+        ok: true,
+        key: existing.key,
+        expiresAt: existing.expiresAt,
+        alreadyClaimed: true,
+      };
+    }
+  }
+
+  // Anti-bypass check: require LootLabs postback when enabled
+  if (rec.mode === 'lootlabs') {
+    if (isRequirePostback() && !rec.verifiedByPostback) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Verifikasi LootLabs belum diterima server. Selesaikan task LootLabs terlebih dahulu lalu refresh.',
+      };
+    }
+    if (!rec.verifiedByPostback && Date.now() - rec.createdAt < MIN_CLAIM_ELAPSED_MS_NO_POSTBACK) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Terlalu cepat! Selesaikan task LootLabs terlebih dahulu.',
+      };
+    }
+  }
+
+  const created = await createLicenseKey({
+    kind: 'free',
+    ttlHours: rec.ttlHours,
+    note: rec.mode === 'lootlabs' ? 'LootLabs Free Key' : 'Dev Test Key',
+    bindHwid: true,
+    source: rec.mode,
+  });
+
+  rec.claimedKey = created.key;
+  rec.claimedAt = Date.now();
+  await saveChallenge(rec);
+  await incrStat('totalClaims');
+
+  return {
+    ok: true,
+    key: created.key,
+    expiresAt: created.expiresAt,
+    alreadyClaimed: false,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Key Verification (called by Roblox Luau loader)
+// ---------------------------------------------------------------------------
+
+export async function verifyLicenseKey(opts: {
+  key: string;
+  hwid: string;
+  username?: string;
+}): Promise<VerifyKeyResult> {
+  const key = normalizeKey(opts.key || '');
+  if (!key) {
+    return { valid: false, reason: 'missing_key', message: 'Please enter a key first.' };
+  }
+
+  const rec = await getKeyRecord(key);
+  if (!rec) {
+    return { valid: false, reason: 'not_found', message: 'Invalid key. Please get a new key.' };
+  }
+
+  if (rec.revoked) {
+    return { valid: false, reason: 'revoked', message: 'This key has been revoked.' };
+  }
+
+  const now = Date.now();
+  if (rec.expiresAt !== null && now >= rec.expiresAt) {
+    return { valid: false, reason: 'expired', message: 'Key expired. Please get a new key.' };
+  }
+
+  const cleanHwid = (opts.hwid || '').trim();
+  if (rec.bindHwid) {
+    if (!cleanHwid) {
+      return {
+        valid: false,
+        reason: 'hwid_required',
+        message: 'Could not read device HWID from executor.',
+      };
+    }
+    const hwidHash = sha256Hex(`hwid:${rec.key}:${cleanHwid}`);
+    if (!rec.hwidHash) {
+      rec.hwidHash = hwidHash;
+    } else if (!safeEqual(rec.hwidHash, hwidHash)) {
+      return {
+        valid: false,
+        reason: 'hwid_mismatch',
+        message: 'This key is already bound to another device (HWID mismatch).',
+      };
+    }
+  }
+
+  rec.lastUsedAt = now;
+  rec.useCount = (rec.useCount || 0) + 1;
+  if (opts.username) {
+    rec.lastUsername = opts.username.trim().slice(0, 40);
+  }
+  await saveKeyRecord(rec);
+  await incrStat('totalVerifications');
+
+  return {
+    valid: true,
+    message: rec.kind === 'vip' ? 'VIP key verified!' : 'Key verified!',
+    type: rec.kind,
+    expiresAt: rec.expiresAt,
+    remainingSec: rec.expiresAt === null ? null : Math.max(0, Math.floor((rec.expiresAt - now) / 1000)),
+    note: rec.note || undefined,
+  };
+}
+
+export function formatPublicKey(rec: LicenseKeyRecord): PublicKeyView {
+  return toPublicView(rec);
+}
