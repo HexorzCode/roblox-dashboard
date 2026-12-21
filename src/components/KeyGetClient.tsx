@@ -9,26 +9,53 @@ interface Props {
 
 export default function KeyGetClient({ ttlHours, lootlabsConfigured }: Props) {
   const [loading, setLoading] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
+  const [redirectUrl, setRedirectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function handleStart() {
     setLoading(true);
+    setRedirecting(false);
+    setRedirectUrl(null);
     setError(null);
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+
     try {
       const res = await fetch('/api/key/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        signal: controller.signal,
       });
-      const data = (await res.json()) as { redirectUrl?: string; error?: string };
+      const data = (await res.json().catch(() => ({}))) as {
+        redirectUrl?: string;
+        error?: string;
+      };
       if (!res.ok || !data.redirectUrl) {
-        setError(data.error || 'Failed to start key session. Please try again.');
+        setError(data.error || `Failed to start key session (HTTP ${res.status}).`);
         setLoading(false);
         return;
       }
-      window.location.href = data.redirectUrl;
+
+      setRedirectUrl(data.redirectUrl);
+      setRedirecting(true);
+      window.location.assign(data.redirectUrl);
+
+      // If browser stays on this page (slow LootLabs / ISP block / popup intercept), unlock UI + show fallback link
+      window.setTimeout(() => {
+        setLoading(false);
+      }, 3500);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Network error.');
+      if (err instanceof Error && err.name === 'AbortError') {
+        setError('Request timed out (12s). Please check your connection and try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Network error.');
+      }
       setLoading(false);
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
@@ -68,13 +95,32 @@ export default function KeyGetClient({ ttlHours, lootlabsConfigured }: Props) {
 
         {error && <div className="kx-alert kx-alert-error">{error}</div>}
 
+        {redirectUrl && (
+          <div className="kx-alert kx-alert-info">
+            Checkpoint ready. If you are not redirected automatically (or if <code>loot-link.com</code> is blocked by your ISP, try a VPN/1.1.1.1 DNS),{' '}
+            <a
+              href={redirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: '#fff', fontWeight: 700, textDecoration: 'underline' }}
+            >
+              click here to open LootLabs
+            </a>
+            .
+          </div>
+        )}
+
         <button
           type="button"
           className="kx-btn kx-btn-primary kx-btn-block"
           onClick={handleStart}
           disabled={loading}
         >
-          {loading ? 'Preparing checkpoint...' : `Get Free Key (${ttlHours}h)`}
+          {loading
+            ? redirecting
+              ? 'Redirecting to LootLabs...'
+              : 'Preparing checkpoint...'
+            : `Get Free Key (${ttlHours}h)`}
         </button>
 
         <p className="kx-footnote">

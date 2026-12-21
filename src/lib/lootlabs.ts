@@ -9,6 +9,16 @@ function appendQuery(baseUrl: string, key: string, value: string): string {
   return `${baseUrl}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
+// LootLabs url_encryptor already returns URL-encoded %2B / %3D in `message`.
+// Decode once before re-encoding so we never double-encode `%3D` into `%253D`.
+function normalizeEncryptedPayload(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /**
  * Builds a LootLabs redirect URL with optional Anti-Bypass Redirect API (`url_encryptor`).
  * Docs: https://creators.lootlabs.gg/api/public/url_encryptor
@@ -39,6 +49,7 @@ export async function buildLootLabsRedirectUrl(
           Accept: 'application/json',
         },
         cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
       });
 
       if (res.ok) {
@@ -55,7 +66,7 @@ export async function buildLootLabsRedirectUrl(
               : null;
 
         if (encrypted) {
-          target = appendQuery(target, 'data', encrypted);
+          target = appendQuery(target, 'data', normalizeEncryptedPayload(encrypted));
           return { url: target, usedEncryptor: true };
         }
       }
