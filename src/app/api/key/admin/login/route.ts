@@ -41,12 +41,12 @@ export async function POST(req: Request) {
 
   const cookieVal = createAdminSessionCookieValue();
   const res = jsonResponse({ ok: true, authenticated: true });
-  res.headers.set('Set-Cookie', buildAdminSetCookie(cookieVal));
+  res.headers.set('Set-Cookie', buildAdminSetCookie(cookieVal, req));
   return res;
 }
 
-export async function DELETE() {
+export async function DELETE(req: Request) {
   const res = jsonResponse({ ok: true, authenticated: false });
-  res.headers.set('Set-Cookie', buildAdminClearCookie());
+  res.headers.set('Set-Cookie', buildAdminClearCookie(req));
   return res;
 }

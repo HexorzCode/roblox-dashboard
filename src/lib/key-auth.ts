@@ -1,7 +1,12 @@
+import { jsonResponse } from './http';
 import { hmacHex, safeEqual } from './key-store';
 
 export const ADMIN_COOKIE_NAME = 'hxkey_admin';
 const SESSION_TTL_SEC = 12 * 3600;
+
+export function isAdminPasswordConfigured(): boolean {
+  return Boolean((process.env.KEY_ADMIN_PASSWORD || '').trim());
+}
 
 export function verifyAdminPassword(candidate: string): boolean {
   const configured = (process.env.KEY_ADMIN_PASSWORD || '').trim();
@@ -45,12 +50,27 @@ export function isAdminRequest(req: Request): boolean {
   return isValidAdminSessionValue(cookieVal);
 }
 
-export function buildAdminSetCookie(value: string): string {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+export function requireAdminResponse(req: Request): Response | null {
+  if (!isAdminRequest(req)) {
+    return jsonResponse({ ok: false, error: 'Unauthorized: Login admin diperlukan.' }, 401);
+  }
+  return null;
+}
+
+export function isHttpsRequest(req?: Request): boolean {
+  if (process.env.VERCEL === '1') return true;
+  if (!req) return false;
+  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (proto === 'https') return true;
+  return req.url.toLowerCase().startsWith('https://');
+}
+
+export function buildAdminSetCookie(value: string, req?: Request): string {
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
   return `${ADMIN_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SEC}${secure}`;
 }
 
-export function buildAdminClearCookie(): string {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+export function buildAdminClearCookie(req?: Request): string {
+  const secure = isHttpsRequest(req) ? '; Secure' : '';
   return `${ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`;
 }

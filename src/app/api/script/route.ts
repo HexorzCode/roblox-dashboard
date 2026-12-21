@@ -1,4 +1,5 @@
 import { jsonResponse, optionsResponse, textResponse } from '@/lib/http';
+import { requireAdminResponse } from '@/lib/key-auth';
 import { getLuaScript } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -19,6 +20,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const denied = requireAdminResponse(req);
+  if (denied) return denied;
   try {
     const url = new URL(req.url);
     const target = url.searchParams.get('target');

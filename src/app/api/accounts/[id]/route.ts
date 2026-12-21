@@ -1,4 +1,5 @@
 import { jsonResponse, optionsResponse } from '@/lib/http';
+import { requireAdminResponse } from '@/lib/key-auth';
 import { deleteAccount } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -9,9 +10,11 @@ export async function OPTIONS() {
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
+  const denied = requireAdminResponse(req);
+  if (denied) return denied;
   const { id: rawId } = await context.params;
   const id = decodeURIComponent(rawId);
   if (await deleteAccount(id)) {

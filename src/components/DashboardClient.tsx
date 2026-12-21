@@ -132,6 +132,10 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
   const refreshSnapshot = useCallback(async () => {
     try {
       const res = await fetch('/api/accounts', { cache: 'no-store' });
+      if (res.status === 401) {
+        window.location.reload();
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as DashboardSnapshot;
       applySnapshot(data);
@@ -409,6 +413,14 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
     }
   };
 
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/key/admin/login', { method: 'DELETE' });
+    } finally {
+      window.location.reload();
+    }
+  };
+
   return (
     <>
       <div className="app-shell">
@@ -463,6 +475,14 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
               onClick={handleClearOffline}
             >
               Bersihkan Offline
+            </button>
+            <button
+              id="btn-logout"
+              className="btn btn-ghost"
+              type="button"
+              onClick={handleLogout}
+            >
+              Logout
             </button>
           </div>
         </header>

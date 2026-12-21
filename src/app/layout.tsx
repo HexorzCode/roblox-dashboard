@@ -3,7 +3,11 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Roblox AFK Monitor',
-  description: 'Pemantauan akun headless real-time di jaringan lokal',
+  description: 'Private AFK Account Monitor',
+  robots: {
+    index: false,
+    follow: false,
+  },
 };
 
 export default function RootLayout({

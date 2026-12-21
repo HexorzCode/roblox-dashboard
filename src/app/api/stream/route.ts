@@ -1,4 +1,5 @@
 import { CORS_HEADERS, optionsResponse } from '@/lib/http';
+import { requireAdminResponse } from '@/lib/key-auth';
 import { getSnapshot, subscribeSse } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -9,6 +10,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const denied = requireAdminResponse(req);
+  if (denied) return denied;
   const initial = await getSnapshot();
   const encoder = new TextEncoder();
   let unsubscribe: (() => void) | null = null;

@@ -1,4 +1,5 @@
 import { jsonResponse, optionsResponse } from '@/lib/http';
+import { requireAdminResponse } from '@/lib/key-auth';
 import { getLanAddresses, getStorageMode } from '@/lib/store';
 
 export const runtime = 'nodejs';
@@ -19,6 +20,8 @@ export async function OPTIONS() {
 }
 
 export async function GET(req: Request) {
+  const denied = requireAdminResponse(req);
+  if (denied) return denied;
   const port = resolvePort(req);
   const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || `127.0.0.1:${port}`;
   const isCloud = Boolean(process.env.VERCEL);
