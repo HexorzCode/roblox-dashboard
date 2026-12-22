@@ -111,9 +111,11 @@ export function isValidSociabuzzToken(req: Request, bodyToken?: string | null): 
   if (!configured) return true;
   const url = new URL(req.url);
   const candidates = [
+    req.headers.get('sb-webhook-token'),
+    req.headers.get('x-callback-token'),
     req.headers.get('x-sociabuzz-token'),
     req.headers.get('x-webhook-token'),
-    req.headers.get('sb-webhook-token'),
+    req.headers.get('x-webhook-secret'),
     req.headers.get('authorization')?.replace(/^Bearer\s+/i, ''),
     url.searchParams.get('token'),
     bodyToken || null,
