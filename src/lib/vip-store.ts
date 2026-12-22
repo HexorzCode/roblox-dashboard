@@ -50,7 +50,9 @@ export interface VipOrderRecord {
   planLabel: string;
   durationDays: number;
   ttlHours: number;
+  baseAmountIdr?: number;
   amountIdr: number;
+  uniqueCode?: number;
   discordUserId: string;
   discordUsername: string;
   status: 'pending' | 'paid' | 'expired';
@@ -77,6 +79,7 @@ export interface UnmatchedWebhookRecord {
 }
 
 const REDIS_ORDER_PREFIX = 'hxvip:order:';
+const REDIS_AMOUNT_PREFIX = 'hxvip:amount:';
 const REDIS_ORDERS_SET = 'hxvip:orders';
 const REDIS_UNDELIVERED_SET = 'hxvip:undelivered';
 const REDIS_UNMATCHED_KEY = 'hxvip:unmatched';
@@ -200,6 +203,41 @@ async function saveVipOrder(order: VipOrderRecord): Promise<void> {
   await writeLocalVipDb(db);
 }
 
+export async function findPendingOrderByAmount(amountIdr: number): Promise<VipOrderRecord | null> {
+  const target = Math.round(Number(amountIdr) || 0);
+  if (target <= 0) return null;
+  if (isRedisConfigured()) {
+    const code = await redisCommand<string | null>(['GET', `${REDIS_AMOUNT_PREFIX}${target}`]);
+    if (!code) return null;
+    const order = await getVipOrder(code);
+    if (!order || order.status !== 'pending' || order.amountIdr !== target) {
+      await redisCommand(['DEL', `${REDIS_AMOUNT_PREFIX}${target}`]);
+      return null;
+    }
+    return order;
+  }
+  const db = await readLocalVipDb();
+  const now = Date.now();
+  const found = Object.values(db.orders).find(
+    (o) => o.status === 'pending' && now <= o.expiresAt && o.amountIdr === target
+  );
+  return found || null;
+}
+
+async function reserveUniqueAmount(baseAmountIdr: number): Promise<{ amountIdr: number; uniqueCode: number }> {
+  for (let i = 0; i < 20; i++) {
+    const uniqueCode = crypto.randomInt(100, 999);
+    const candidate = baseAmountIdr + uniqueCode;
+    const existing = await findPendingOrderByAmount(candidate);
+    if (!existing) {
+      return { amountIdr: candidate, uniqueCode };
+    }
+  }
+  // Fallback wider range if busy
+  const uniqueCode = crypto.randomInt(1000, 2999);
+  return { amountIdr: baseAmountIdr + uniqueCode, uniqueCode };
+}
+
 export async function createVipOrder(opts: {
   planId: VipPlanId;
   discordUserId: string;
@@ -215,6 +253,7 @@ export async function createVipOrder(opts: {
     if (!existing) break;
     code = generateOrderCode();
   }
+  const { amountIdr, uniqueCode } = await reserveUniqueAmount(plan.amountIdr);
   const now = Date.now();
   const order: VipOrderRecord = {
     orderCode: code,
@@ -222,7 +261,9 @@ export async function createVipOrder(opts: {
     planLabel: plan.label,
     durationDays: plan.durationDays,
     ttlHours: plan.ttlHours,
-    amountIdr: plan.amountIdr,
+    baseAmountIdr: plan.amountIdr,
+    amountIdr,
+    uniqueCode,
     discordUserId: String(opts.discordUserId || '').trim().slice(0, 40),
     discordUsername: String(opts.discordUsername || 'unknown').trim().slice(0, 80),
     status: 'pending',
@@ -237,6 +278,9 @@ export async function createVipOrder(opts: {
     deliveredAt: null,
   };
   await saveVipOrder(order);
+  if (isRedisConfigured()) {
+    await redisCommand(['SET', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`, order.orderCode, 'EX', Math.floor(ORDER_TTL_MS / 1000)]);
+  }
   return order;
 }
 
@@ -295,6 +339,7 @@ export async function fulfillVipOrder(opts: {
   await saveVipOrder(order);
   if (isRedisConfigured()) {
     await redisCommand(['SADD', REDIS_UNDELIVERED_SET, order.orderCode]);
+    await redisCommand(['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`]);
   }
   return { ok: true, reason: 'fulfilled', order };
 }

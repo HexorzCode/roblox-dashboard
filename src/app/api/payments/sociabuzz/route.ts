@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   extractOrderCode,
+  findPendingOrderByAmount,
   fulfillVipOrder,
   isValidSociabuzzToken,
   recordUnmatchedWebhook,
@@ -62,7 +63,18 @@ export async function POST(req: Request) {
     parseAmount(payload.amount_raw) ||
     parseAmount(payload.amount);
 
-  const orderCode = extractOrderCode(message);
+  let orderCode = extractOrderCode(message);
+  let matchedBy: 'order_code' | 'unique_amount' | null = orderCode ? 'order_code' : null;
+
+  // Fallback: match by exact unique nominal (e.g. Rp30.147) so buyers don't even have to type the order code!
+  if (!orderCode && amountIdr > 0) {
+    const byAmount = await findPendingOrderByAmount(amountIdr);
+    if (byAmount) {
+      orderCode = byAmount.orderCode;
+      matchedBy = 'unique_amount';
+    }
+  }
+
   if (!orderCode) {
     await recordUnmatchedWebhook({
       amountIdr,
@@ -100,6 +112,7 @@ export async function POST(req: Request) {
       ok: true,
       matched: false,
       orderCode,
+      matchedBy,
       reason: res.reason,
       receivedAmount: amountIdr,
     });
@@ -108,6 +121,7 @@ export async function POST(req: Request) {
   return NextResponse.json({
     ok: true,
     matched: true,
+    matchedBy,
     alreadyPaid: Boolean(res.alreadyPaid),
     orderCode,
     planId: res.order?.planId,
