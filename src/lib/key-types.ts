@@ -54,7 +54,7 @@ export interface LicenseKeyRecord {
   useCount: number;
   lastUsername: string | null;
   users?: Record<string, KeyUserUsage>;
-  source: 'lootlabs' | 'admin' | 'dev';
+  source: 'lootlabs' | 'admin' | 'dev' | 'sociabuzz';
 }
 
 export interface KeyChallengeRecord {
@@ -119,7 +119,7 @@ export interface PublicKeyView {
   users: KeyUserView[];
   activeUsersCount: number;
   totalPlayedMs: number;
-  source: 'lootlabs' | 'admin' | 'dev';
+  source: 'lootlabs' | 'admin' | 'dev' | 'sociabuzz';
 }
 
 export interface VerifyKeyResult {

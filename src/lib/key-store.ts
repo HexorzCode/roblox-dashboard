@@ -409,7 +409,7 @@ export async function createLicenseKey(opts: {
   ttlHours: number | null;
   note?: string;
   bindHwid?: boolean;
-  source: 'lootlabs' | 'admin' | 'dev';
+  source: 'lootlabs' | 'admin' | 'dev' | 'sociabuzz';
 }): Promise<LicenseKeyRecord> {
   const prefix = opts.kind === 'vip' ? 'VIP' : 'HX2';
   let key = generateKeyString(prefix);
