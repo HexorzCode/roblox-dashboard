@@ -130,9 +130,12 @@ export interface VerifyKeyResult {
     | 'revoked'
     | 'expired'
     | 'hwid_required'
+    | 'hwid_not_found'
     | 'hwid_mismatch'
     | 'rate_limited';
   message: string;
+  key?: string;
+  recoveredByHwid?: boolean;
   type?: KeyKind;
   expiresAt?: number | null;
   remainingSec?: number | null;

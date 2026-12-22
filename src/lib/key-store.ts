@@ -16,6 +16,8 @@ import type {
 
 const REDIS_KEYS_SET = 'hxkey:all';
 const REDIS_KEY_PREFIX = 'hxkey:key:';
+const REDIS_HWID_INDEX_PREFIX = 'hxkey:hwid:';
+const REDIS_CID_INDEX_PREFIX = 'hxkey:cid:';
 const REDIS_SID_PREFIX = 'hxkey:sid:';
 const REDIS_RL_PREFIX = 'hxkey:rl:';
 const REDIS_STATS_KEY = 'hxkey:stats';
@@ -357,6 +359,199 @@ async function getRawStats(): Promise<{
 // Key CRUD
 // ---------------------------------------------------------------------------
 
+function isRealDeviceId(raw: string): boolean {
+  return Boolean(raw) && !/^uid-\d+$/i.test(raw);
+}
+
+function getHwidIndexKeys(rec: LicenseKeyRecord): string[] {
+  const keys: string[] = [];
+  if (rec.hwidHashGlobal && rec.hwidSource !== 'uid_fallback') {
+    keys.push(`${REDIS_HWID_INDEX_PREFIX}${rec.hwidHashGlobal}`);
+  }
+  if (rec.clientIdHash) {
+    keys.push(`${REDIS_CID_INDEX_PREFIX}${rec.clientIdHash}`);
+  }
+  return keys;
+}
+
+export async function removeKeyHwidIndex(
+  rec: LicenseKeyRecord | null | undefined
+): Promise<void> {
+  if (!rec || !isRedisConfigured()) return;
+  const idxKeys = getHwidIndexKeys(rec);
+  if (idxKeys.length === 0) return;
+  const currentVals = await redisPipeline<string | null>(
+    idxKeys.map((k) => ['GET', k])
+  );
+  const delCmds: Array<[string, string]> = [];
+  for (let i = 0; i < idxKeys.length; i++) {
+    if (currentVals[i] === rec.key) {
+      delCmds.push(['DEL', idxKeys[i]]);
+    }
+  }
+  if (delCmds.length > 0) {
+    await redisPipeline(delCmds);
+  }
+}
+
+async function indexKeyHwids(rec: LicenseKeyRecord): Promise<void> {
+  if (!isRedisConfigured()) return;
+  const now = Date.now();
+  const active = rec.bindHwid && !rec.revoked && (rec.expiresAt === null || now < rec.expiresAt);
+  if (!active) {
+    await removeKeyHwidIndex(rec);
+    return;
+  }
+  const idxKeys = getHwidIndexKeys(rec);
+  if (idxKeys.length === 0) return;
+  const ttlSec =
+    rec.expiresAt !== null
+      ? Math.max(60, Math.ceil((rec.expiresAt - now) / 1000))
+      : null;
+  await redisPipeline(
+    idxKeys.map((k) =>
+      ttlSec !== null ? ['SET', k, rec.key, 'EX', ttlSec] : ['SET', k, rec.key]
+    )
+  );
+}
+
+function doesRecordMatchRealDevice(
+  rec: LicenseKeyRecord,
+  realHwid: string,
+  realClientId: string,
+  now: number
+): boolean {
+  if (
+    rec.bindHwid !== true ||
+    rec.revoked ||
+    (rec.expiresAt !== null && now >= rec.expiresAt) ||
+    !rec.hwidHash
+  ) {
+    return false;
+  }
+  const hwidGlobalHash = realHwid ? sha256Hex(`device:${realHwid.toLowerCase()}`) : null;
+  const cidHash = realClientId ? sha256Hex(`cid:${realClientId.toLowerCase()}`) : null;
+  const hwidAsCidHash = realHwid ? sha256Hex(`cid:${realHwid.toLowerCase()}`) : null;
+  const cidAsGlobalHash = realClientId
+    ? sha256Hex(`device:${realClientId.toLowerCase()}`)
+    : null;
+
+  if (
+    rec.hwidHashGlobal &&
+    ((hwidGlobalHash && safeEqual(rec.hwidHashGlobal, hwidGlobalHash)) ||
+      (cidAsGlobalHash && safeEqual(rec.hwidHashGlobal, cidAsGlobalHash)))
+  ) {
+    return true;
+  }
+  if (
+    rec.clientIdHash &&
+    ((cidHash && safeEqual(rec.clientIdHash, cidHash)) ||
+      (hwidAsCidHash && safeEqual(rec.clientIdHash, hwidAsCidHash)))
+  ) {
+    return true;
+  }
+  // Legacy per-key hash fallback for keys bound before hwidHashGlobal was stored
+  const candidates = [realHwid, realClientId].filter(Boolean);
+  for (const val of candidates) {
+    const legacyExact = sha256Hex(`hwid:${rec.key}:${val}`);
+    const legacyNorm = sha256Hex(`hwid:${rec.key}:${val.toLowerCase()}`);
+    if (safeEqual(rec.hwidHash, legacyExact) || safeEqual(rec.hwidHash, legacyNorm)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pickBestActiveRecord(
+  cands: LicenseKeyRecord[],
+  realHwid: string,
+  realClientId: string,
+  now: number
+): LicenseKeyRecord | null {
+  const matched = cands.filter((r) => doesRecordMatchRealDevice(r, realHwid, realClientId, now));
+  if (matched.length === 0) return null;
+  matched.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'vip' ? -1 : 1;
+    const aPerm = a.expiresAt === null;
+    const bPerm = b.expiresAt === null;
+    if (aPerm !== bPerm) return aPerm ? -1 : 1;
+    if (!aPerm && !bPerm && a.expiresAt !== b.expiresAt) {
+      return (b.expiresAt as number) - (a.expiresAt as number);
+    }
+    return (b.lastUsedAt ?? b.createdAt) - (a.lastUsedAt ?? a.createdAt);
+  });
+  return matched[0] ?? null;
+}
+
+async function findActiveKeyByHwid(
+  cleanHwid: string,
+  cleanClientId: string,
+  now: number
+): Promise<LicenseKeyRecord | null> {
+  const realHwid = isRealDeviceId(cleanHwid) ? cleanHwid : '';
+  const realClientId = isRealDeviceId(cleanClientId) ? cleanClientId : '';
+  if (!realHwid && !realClientId) return null;
+
+  if (isRedisConfigured()) {
+    const idxKeys: string[] = [];
+    if (realHwid) {
+      idxKeys.push(`${REDIS_HWID_INDEX_PREFIX}${sha256Hex(`device:${realHwid.toLowerCase()}`)}`);
+      idxKeys.push(`${REDIS_CID_INDEX_PREFIX}${sha256Hex(`cid:${realHwid.toLowerCase()}`)}`);
+    }
+    if (realClientId) {
+      idxKeys.push(`${REDIS_CID_INDEX_PREFIX}${sha256Hex(`cid:${realClientId.toLowerCase()}`)}`);
+      idxKeys.push(`${REDIS_HWID_INDEX_PREFIX}${sha256Hex(`device:${realClientId.toLowerCase()}`)}`);
+    }
+    const uniqueIdx = Array.from(new Set(idxKeys));
+    if (uniqueIdx.length > 0) {
+      const keyStrs = await redisPipeline<string | null>(uniqueIdx.map((k) => ['GET', k]));
+      const candidateKeys = Array.from(
+        new Set(keyStrs.filter((k): k is string => typeof k === 'string' && k.length > 0))
+      );
+      if (candidateKeys.length > 0) {
+        const raws = await redisPipeline<string | null>(
+          candidateKeys.map((k) => ['GET', `${REDIS_KEY_PREFIX}${k}`])
+        );
+        const fastCands: LicenseKeyRecord[] = [];
+        for (const raw of raws) {
+          if (!raw) continue;
+          try {
+            fastCands.push(JSON.parse(raw) as LicenseKeyRecord);
+          } catch {
+            // ignore corrupt entry
+          }
+        }
+        const bestFast = pickBestActiveRecord(fastCands, realHwid, realClientId, now);
+        if (bestFast) return bestFast;
+      }
+    }
+
+    // Fallback scan for pre-existing keys or devices whose indexed key expired/revoked
+    const members = (await redisCommand<string[]>(['SMEMBERS', REDIS_KEYS_SET])) || [];
+    if (members.length === 0) return null;
+    const allRaws = await redisPipeline<string | null>(
+      members.map((k) => ['GET', `${REDIS_KEY_PREFIX}${k}`])
+    );
+    const allRecords: LicenseKeyRecord[] = [];
+    for (const raw of allRaws) {
+      if (!raw) continue;
+      try {
+        allRecords.push(JSON.parse(raw) as LicenseKeyRecord);
+      } catch {
+        // ignore corrupt entry
+      }
+    }
+    const best = pickBestActiveRecord(allRecords, realHwid, realClientId, now);
+    if (best) {
+      await indexKeyHwids(best);
+    }
+    return best;
+  }
+
+  const db = await readLocalDb();
+  return pickBestActiveRecord(Object.values(db.keys), realHwid, realClientId, now);
+}
+
 export async function saveKeyRecord(rec: LicenseKeyRecord): Promise<void> {
   if (isRedisConfigured()) {
     const rk = `${REDIS_KEY_PREFIX}${rec.key}`;
@@ -364,6 +559,7 @@ export async function saveKeyRecord(rec: LicenseKeyRecord): Promise<void> {
       ['SET', rk, JSON.stringify(rec)],
       ['SADD', REDIS_KEYS_SET, rec.key],
     ]);
+    await indexKeyHwids(rec);
     return;
   }
   const db = await readLocalDb();
@@ -391,6 +587,10 @@ export async function deleteKeyRecord(keyRaw: string): Promise<boolean> {
   const key = normalizeKey(keyRaw);
   if (!key) return false;
   if (isRedisConfigured()) {
+    const existing = await getKeyRecord(key);
+    if (existing) {
+      await removeKeyHwidIndex(existing);
+    }
     const res = await redisPipeline([
       ['DEL', `${REDIS_KEY_PREFIX}${key}`],
       ['SREM', REDIS_KEYS_SET, key],
@@ -686,29 +886,55 @@ export async function verifyLicenseKey(opts: {
   offline?: boolean;
 }): Promise<VerifyKeyResult> {
   const key = normalizeKey(opts.key || '');
-  if (!key) {
-    return { valid: false, reason: 'missing_key', message: 'Please enter a key first.' };
-  }
-
-  const rec = await getKeyRecord(key);
-  if (!rec) {
-    return { valid: false, reason: 'not_found', message: 'Invalid key. Please get a new key.' };
-  }
-
-  if (rec.revoked) {
-    return { valid: false, reason: 'revoked', message: 'This key has been revoked.' };
-  }
-
-  const now = Date.now();
-  if (rec.expiresAt !== null && now >= rec.expiresAt) {
-    return { valid: false, reason: 'expired', message: 'Key expired. Please get a new key.' };
-  }
-
   const cleanHwid = normalizeHwidInput(opts.hwid);
   const cleanClientId = normalizeHwidInput(opts.clientId);
-  const primaryId = cleanHwid || cleanClientId;
+  const now = Date.now();
+
+  let rec: LicenseKeyRecord | null = null;
+  let recoveredByHwid = false;
+
+  if (!key) {
+    if (!isRealDeviceId(cleanHwid) && !isRealDeviceId(cleanClientId)) {
+      return {
+        valid: false,
+        reason: 'hwid_required',
+        message: 'Could not read device HWID. Please enter your key.',
+      };
+    }
+    rec = await findActiveKeyByHwid(cleanHwid, cleanClientId, now);
+    if (!rec) {
+      return {
+        valid: false,
+        reason: 'hwid_not_found',
+        message: 'No active key registered for this HWID. Please enter or get a new key.',
+      };
+    }
+    recoveredByHwid = true;
+  } else {
+    rec = await getKeyRecord(key);
+    if (!rec) {
+      return { valid: false, reason: 'not_found', message: 'Invalid key. Please get a new key.' };
+    }
+
+    if (rec.revoked) {
+      return { valid: false, reason: 'revoked', message: 'This key has been revoked.' };
+    }
+
+    if (rec.expiresAt !== null && now >= rec.expiresAt) {
+      return { valid: false, reason: 'expired', message: 'Key expired. Please get a new key.' };
+    }
+  }
+
+  const primaryId =
+    (recoveredByHwid
+      ? isRealDeviceId(cleanHwid)
+        ? cleanHwid
+        : cleanClientId
+      : cleanHwid) || cleanClientId;
+  const effectiveHwidSource =
+    primaryId === cleanHwid && cleanHwid ? opts.hwidSource : 'client_id';
   const hwidSource = primaryId
-    ? detectHwidSource(primaryId, cleanHwid ? opts.hwidSource : 'client_id')
+    ? detectHwidSource(primaryId, effectiveHwidSource)
     : null;
 
   const legacyHash = primaryId ? sha256Hex(`hwid:${rec.key}:${primaryId}`) : null;
@@ -888,7 +1114,15 @@ export async function verifyLicenseKey(opts: {
 
   return {
     valid: true,
-    message: rec.kind === 'vip' ? 'VIP key verified!' : 'Key verified!',
+    key: rec.key,
+    recoveredByHwid: recoveredByHwid || undefined,
+    message: recoveredByHwid
+      ? rec.kind === 'vip'
+        ? 'VIP HWID verified!'
+        : 'Active HWID verified!'
+      : rec.kind === 'vip'
+        ? 'VIP key verified!'
+        : 'Key verified!',
     type: rec.kind,
     expiresAt: rec.expiresAt,
     remainingSec: rec.expiresAt === null ? null : Math.max(0, Math.floor((rec.expiresAt - now) / 1000)),

@@ -4,6 +4,7 @@ import {
   deleteKeyRecord,
   formatPublicKey,
   getKeyRecord,
+  removeKeyHwidIndex,
   saveKeyRecord,
 } from '@/lib/key-store';
 
@@ -30,12 +31,14 @@ export async function POST(
 
     switch (body.action) {
       case 'revoke':
+        await removeKeyHwidIndex(rec);
         rec.revoked = true;
         break;
       case 'restore':
         rec.revoked = false;
         break;
       case 'reset-hwid':
+        await removeKeyHwidIndex(rec);
         rec.hwidHash = null;
         rec.hwidHashGlobal = null;
         rec.clientIdHash = null;
@@ -48,6 +51,7 @@ export async function POST(
       case 'toggle-hwid':
         rec.bindHwid = !rec.bindHwid;
         if (!rec.bindHwid) {
+          await removeKeyHwidIndex(rec);
           rec.hwidHash = null;
           rec.hwidHashGlobal = null;
           rec.clientIdHash = null;
