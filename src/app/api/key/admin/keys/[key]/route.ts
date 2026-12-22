@@ -37,6 +37,8 @@ export async function POST(
         break;
       case 'reset-hwid':
         rec.hwidHash = null;
+        rec.hwidHashGlobal = null;
+        rec.clientIdHash = null;
         rec.hwidDisplay = null;
         rec.hwidSource = null;
         rec.hwidBoundAt = null;
@@ -47,6 +49,8 @@ export async function POST(
         rec.bindHwid = !rec.bindHwid;
         if (!rec.bindHwid) {
           rec.hwidHash = null;
+          rec.hwidHashGlobal = null;
+          rec.clientIdHash = null;
           rec.hwidDisplay = null;
           rec.hwidSource = null;
           rec.hwidBoundAt = null;

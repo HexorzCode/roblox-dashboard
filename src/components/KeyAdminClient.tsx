@@ -259,6 +259,7 @@ export default function KeyAdminClient() {
         k.key.toLowerCase().includes(q) ||
         k.note.toLowerCase().includes(q) ||
         (k.lastUsername || '').toLowerCase().includes(q) ||
+        (k.deviceCode || '').toLowerCase().includes(q) ||
         (k.hwidDisplay || '').toLowerCase().includes(q) ||
         (k.hwidHashPrefix || '').toLowerCase().includes(q) ||
         (k.lastMismatch?.username || '').toLowerCase().includes(q) ||
@@ -643,23 +644,27 @@ export default function KeyAdminClient() {
                             </span>
                           )}
                         </div>
-                        {(item.hwidDisplay || item.hwidHashPrefix) && (
+                        {(item.hwidDisplay || item.deviceCode || item.hwidHashPrefix) && (
                           <div className="kx-hwid-val">
                             <code
                               className="mono"
                               title={
                                 item.hwidDisplay
-                                  ? `HWID: ${item.hwidDisplay}${item.hwidBoundAt ? ` • Bound: ${fmtDate(item.hwidBoundAt)}` : ''}`
-                                  : `Hash prefix: ${item.hwidHashPrefix} (re-verify to populate raw HWID)`
+                                  ? `Device: ${item.deviceCode || '—'} • HWID: ${item.hwidDisplay}${item.hwidBoundAt ? ` • Bound: ${fmtDate(item.hwidBoundAt)}` : ''}`
+                                  : `Legacy hash: #${item.hwidHashPrefix} (waiting for next client verify to backfill Device ID)`
                               }
                             >
-                              {fmtShortHwid(item.hwidDisplay, item.hwidHashPrefix)}
+                              {item.hwidDisplay
+                                ? fmtShortHwid(item.hwidDisplay, item.hwidHashPrefix)
+                                : item.deviceCode || `Legacy (${item.hwidHashPrefix?.slice(0, 6)})`}
                             </code>
-                            {item.hwidDisplay && (
+                            {(item.hwidDisplay || item.deviceCode) && (
                               <button
                                 type="button"
                                 className="kx-btn-xs"
-                                onClick={() => copyText(item.hwidDisplay!, 'HWID disalin!')}
+                                onClick={() =>
+                                  copyText(item.hwidDisplay || item.deviceCode!, 'HWID disalin!')
+                                }
                               >
                                 Copy
                               </button>

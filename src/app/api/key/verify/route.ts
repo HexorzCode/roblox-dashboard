@@ -17,6 +17,7 @@ async function handleVerify(
   opts: {
     key: string;
     hwid: string;
+    clientId?: string;
     hwidSource?: string;
     username?: string;
     userId?: number | null;
@@ -42,6 +43,7 @@ export async function POST(req: Request) {
     const body = (await req.json().catch(() => ({}))) as {
       key?: string;
       hwid?: string;
+      clientId?: string;
       hwidSource?: string;
       username?: string;
       userId?: number | string;
@@ -52,6 +54,7 @@ export async function POST(req: Request) {
     return await handleVerify(req, {
       key: String(body.key || ''),
       hwid: String(body.hwid || ''),
+      clientId: body.clientId ? String(body.clientId) : undefined,
       hwidSource: body.hwidSource ? String(body.hwidSource) : undefined,
       username: body.username ? String(body.username) : undefined,
       userId: Number.isFinite(parsedUid) && parsedUid > 0 ? parsedUid : null,
@@ -75,6 +78,7 @@ export async function GET(req: Request) {
     return await handleVerify(req, {
       key: url.searchParams.get('key') || '',
       hwid: url.searchParams.get('hwid') || '',
+      clientId: url.searchParams.get('clientId') || undefined,
       hwidSource: url.searchParams.get('hwidSource') || undefined,
       username: url.searchParams.get('username') || undefined,
       userId: Number.isFinite(parsedUid) && parsedUid > 0 ? parsedUid : null,

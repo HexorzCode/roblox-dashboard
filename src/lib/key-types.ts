@@ -43,6 +43,8 @@ export interface LicenseKeyRecord {
   note: string;
   bindHwid: boolean;
   hwidHash: string | null;
+  hwidHashGlobal?: string | null;
+  clientIdHash?: string | null;
   hwidDisplay?: string | null;
   hwidSource?: string | null;
   hwidBoundAt?: number | null;
@@ -104,6 +106,7 @@ export interface PublicKeyView {
   note: string;
   bindHwid: boolean;
   hwidBound: boolean;
+  deviceCode: string | null;
   hwidDisplay: string | null;
   hwidSource: string | null;
   hwidHashPrefix: string | null;
