@@ -62,6 +62,7 @@ export interface VipOrderRecord {
   supporterName: string | null;
   paymentRef: string | null;
   paidAmountIdr: number | null;
+  deliveredAt?: number | null;
 }
 
 export interface UnmatchedWebhookRecord {
@@ -77,6 +78,7 @@ export interface UnmatchedWebhookRecord {
 
 const REDIS_ORDER_PREFIX = 'hxvip:order:';
 const REDIS_ORDERS_SET = 'hxvip:orders';
+const REDIS_UNDELIVERED_SET = 'hxvip:undelivered';
 const REDIS_UNMATCHED_KEY = 'hxvip:unmatched';
 const ORDER_TTL_MS = 24 * 60 * 60 * 1000; // 24h to pay
 const LOCAL_VIP_FILE = path.join(process.cwd(), 'vip-orders.json');
@@ -230,6 +232,7 @@ export async function createVipOrder(opts: {
     supporterName: null,
     paymentRef: null,
     paidAmountIdr: null,
+    deliveredAt: null,
   };
   await saveVipOrder(order);
   return order;
@@ -285,7 +288,42 @@ export async function fulfillVipOrder(opts: {
   order.supporterName = opts.supporterName.slice(0, 80);
   order.paymentRef = opts.paymentRef ? opts.paymentRef.slice(0, 120) : null;
   order.paidAmountIdr = opts.amountIdr;
+  order.deliveredAt = null;
 
   await saveVipOrder(order);
+  if (isRedisConfigured()) {
+    await redisCommand(['SADD', REDIS_UNDELIVERED_SET, order.orderCode]);
+  }
   return { ok: true, reason: 'fulfilled', order };
+}
+
+export async function listUndeliveredPaidOrders(): Promise<VipOrderRecord[]> {
+  if (isRedisConfigured()) {
+    const codes = (await redisCommand<string[]>(['SMEMBERS', REDIS_UNDELIVERED_SET])) || [];
+    const results: VipOrderRecord[] = [];
+    for (const code of codes.slice(0, 25)) {
+      const order = await getVipOrder(code);
+      if (!order || order.status !== 'paid' || !order.issuedKey || order.deliveredAt) {
+        await redisCommand(['SREM', REDIS_UNDELIVERED_SET, code]);
+        continue;
+      }
+      results.push(order);
+    }
+    return results;
+  }
+  const db = await readLocalVipDb();
+  return Object.values(db.orders)
+    .filter((o) => o.status === 'paid' && Boolean(o.issuedKey) && !o.deliveredAt)
+    .slice(0, 25);
+}
+
+export async function markOrderDelivered(orderCode: string): Promise<VipOrderRecord | null> {
+  const order = await getVipOrder(orderCode);
+  if (!order) return null;
+  order.deliveredAt = Date.now();
+  await saveVipOrder(order);
+  if (isRedisConfigured()) {
+    await redisCommand(['SREM', REDIS_UNDELIVERED_SET, order.orderCode]);
+  }
+  return order;
 }
