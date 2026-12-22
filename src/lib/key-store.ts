@@ -250,12 +250,12 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
   const users = buildPublicUserList(rec, now);
   const activeUsersCount = users.reduce((acc, u) => acc + (u.active ? 1 : 0), 0);
   const totalPlayedMs = users.reduce((acc, u) => acc + (u.playedMs || 0), 0);
-  const deviceCode = rec.hwidHashGlobal
-    ? makeDeviceCodeFromHash(rec.hwidHashGlobal)
-    : rec.hwidDisplay
-      ? makeDeviceCodeFromHash(sha256Hex(`device:${rec.hwidDisplay.toLowerCase()}`))
-      : rec.clientIdHash
-        ? makeDeviceCodeFromHash(rec.clientIdHash)
+  const deviceCode = rec.clientIdHash
+    ? makeDeviceCodeFromHash(rec.clientIdHash)
+    : rec.hwidHashGlobal
+      ? makeDeviceCodeFromHash(rec.hwidHashGlobal)
+      : rec.hwidDisplay
+        ? makeDeviceCodeFromHash(sha256Hex(`device:${rec.hwidDisplay.toLowerCase()}`))
         : null;
 
   return {
