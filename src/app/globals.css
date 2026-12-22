@@ -1613,6 +1613,114 @@ html, body {
   text-align: center;
 }
 
+.kx-footnote-link {
+  color: #93c5fd;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kx-footnote-link:hover {
+  color: #bfdbfe;
+}
+
+.kx-social-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kx-social-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.kx-social-divider::before,
+.kx-social-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.kx-social-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kx-social-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+
+.kx-social-card:hover {
+  transform: translateY(-1px);
+}
+
+.kx-social-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.kx-social-discord .kx-social-icon {
+  background: rgba(88, 101, 242, 0.16);
+  color: #818cf8;
+}
+
+.kx-social-discord:hover {
+  border-color: rgba(88, 101, 242, 0.55);
+  background: rgba(88, 101, 242, 0.1);
+}
+
+.kx-social-youtube .kx-social-icon {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
+.kx-social-youtube:hover {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.kx-social-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.kx-social-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.kx-social-sub {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .kx-stats-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -1932,6 +2040,12 @@ html, body {
 
 @media (max-width: 640px) {
   .kx-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .kx-social-grid {
     grid-template-columns: 1fr;
   }
 }
