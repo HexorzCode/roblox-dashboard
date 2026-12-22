@@ -37,10 +37,22 @@ export async function POST(
         break;
       case 'reset-hwid':
         rec.hwidHash = null;
+        rec.hwidDisplay = null;
+        rec.hwidSource = null;
+        rec.hwidBoundAt = null;
+        rec.hwidMismatchCount = 0;
+        rec.lastMismatch = null;
         break;
       case 'toggle-hwid':
         rec.bindHwid = !rec.bindHwid;
-        if (!rec.bindHwid) rec.hwidHash = null;
+        if (!rec.bindHwid) {
+          rec.hwidHash = null;
+          rec.hwidDisplay = null;
+          rec.hwidSource = null;
+          rec.hwidBoundAt = null;
+          rec.hwidMismatchCount = 0;
+          rec.lastMismatch = null;
+        }
         break;
       case 'extend': {
         const hours = Number(body.hours || 12);

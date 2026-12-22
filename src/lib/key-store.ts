@@ -167,6 +167,23 @@ async function writeLocalDb(db: LocalKeyDb): Promise<void> {
   await fs.writeFile(LOCAL_FILE_PATH, JSON.stringify(db, null, 2), 'utf8');
 }
 
+function normalizeHwidInput(raw: string | undefined | null): string {
+  return String(raw || '')
+    .replace(/[\r\n\t\0]+/g, '')
+    .trim()
+    .slice(0, 128);
+}
+
+function detectHwidSource(hwid: string, provided?: string | null): string {
+  const cleanProv = String(provided || '').trim().toLowerCase().slice(0, 24);
+  if (cleanProv === 'gethwid' || cleanProv === 'client_id' || cleanProv === 'uid_fallback') {
+    return cleanProv;
+  }
+  if (/^uid-\d+$/i.test(hwid)) return 'uid_fallback';
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(hwid)) return 'client_id';
+  return 'gethwid';
+}
+
 function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] {
   const entries = rec.users ? Object.values(rec.users) : [];
   if (entries.length === 0 && rec.lastUsername) {
@@ -186,6 +203,9 @@ function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] 
             (rec.expiresAt === null || now < rec.expiresAt) &&
             now - rec.lastUsedAt <= ACTIVE_USER_WINDOW_MS
         ),
+        hwidDisplay: rec.hwidDisplay || null,
+        hwidSource: rec.hwidSource || null,
+        hwidHashPrefix: rec.hwidHash ? rec.hwidHash.slice(0, 12) : null,
       },
     ];
   }
@@ -208,6 +228,9 @@ function buildPublicUserList(rec: LicenseKeyRecord, now: number): KeyUserView[] 
         useCount: Number(u.useCount || 1),
         playedMs,
         active: Boolean(keyUsable && !u.offline && now - lastSeenAt <= ACTIVE_USER_WINDOW_MS),
+        hwidDisplay: u.hwidDisplay || null,
+        hwidSource: u.hwidSource || null,
+        hwidHashPrefix: u.hwidHashPrefix || null,
       };
     })
     .sort((a, b) => Number(b.active) - Number(a.active) || b.lastSeenAt - a.lastSeenAt);
@@ -228,6 +251,12 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
     note: rec.note,
     bindHwid: rec.bindHwid,
     hwidBound: Boolean(rec.hwidHash),
+    hwidDisplay: rec.hwidDisplay || null,
+    hwidSource: rec.hwidSource || null,
+    hwidHashPrefix: rec.hwidHash ? rec.hwidHash.slice(0, 12) : null,
+    hwidBoundAt: rec.hwidBoundAt || null,
+    hwidMismatchCount: Number(rec.hwidMismatchCount || 0),
+    lastMismatch: rec.lastMismatch || null,
     lastUsedAt: rec.lastUsedAt,
     useCount: rec.useCount,
     lastUsername: rec.lastUsername,
@@ -631,6 +660,7 @@ export async function claimChallengeKey(opts: {
 export async function verifyLicenseKey(opts: {
   key: string;
   hwid: string;
+  hwidSource?: string;
   username?: string;
   userId?: number | null;
   heartbeat?: boolean;
@@ -655,28 +685,54 @@ export async function verifyLicenseKey(opts: {
     return { valid: false, reason: 'expired', message: 'Key expired. Please get a new key.' };
   }
 
-  const cleanHwid = (opts.hwid || '').trim();
+  const cleanHwid = normalizeHwidInput(opts.hwid);
+  const hwidSource = cleanHwid ? detectHwidSource(cleanHwid, opts.hwidSource) : null;
+  const hwidHash = cleanHwid ? sha256Hex(`hwid:${rec.key}:${cleanHwid}`) : null;
+  const hwidHashPrefix = hwidHash ? hwidHash.slice(0, 12) : null;
+  const cleanUsername = (opts.username || '').trim().slice(0, 40);
+
   if (rec.bindHwid) {
-    if (!cleanHwid) {
+    if (!cleanHwid || !hwidHash) {
       return {
         valid: false,
         reason: 'hwid_required',
         message: 'Could not read device HWID from executor.',
       };
     }
-    const hwidHash = sha256Hex(`hwid:${rec.key}:${cleanHwid}`);
     if (!rec.hwidHash) {
       rec.hwidHash = hwidHash;
+      rec.hwidDisplay = cleanHwid;
+      rec.hwidSource = hwidSource;
+      rec.hwidBoundAt = now;
     } else if (!safeEqual(rec.hwidHash, hwidHash)) {
+      if (!opts.offline) {
+        rec.hwidMismatchCount = (rec.hwidMismatchCount || 0) + 1;
+        rec.lastMismatch = {
+          username: cleanUsername || null,
+          hwidDisplay: cleanHwid,
+          hwidSource,
+          hwidHashPrefix: hwidHash.slice(0, 12),
+          at: now,
+        };
+        await saveKeyRecord(rec);
+      }
       return {
         valid: false,
         reason: 'hwid_mismatch',
         message: 'This key is already bound to another device (HWID mismatch).',
       };
+    } else if (!rec.hwidDisplay) {
+      // Backfill display HWID for keys that were bound before HWID display tracking existed
+      rec.hwidDisplay = cleanHwid;
+      rec.hwidSource = hwidSource;
+      if (!rec.hwidBoundAt) rec.hwidBoundAt = rec.lastUsedAt || now;
     }
+  } else if (cleanHwid && !opts.offline) {
+    // Track latest HWID even on unlocked keys for admin visibility
+    rec.hwidDisplay = cleanHwid;
+    rec.hwidSource = hwidSource;
   }
 
-  const cleanUsername = (opts.username || '').trim().slice(0, 40);
   const validUserId =
     typeof opts.userId === 'number' && Number.isFinite(opts.userId) && opts.userId > 0
       ? Math.floor(opts.userId)
@@ -721,6 +777,11 @@ export async function verifyLicenseKey(opts: {
       if (validUserId !== null) prevUser.userId = validUserId;
       prevUser.lastSeenAt = now;
       prevUser.offline = false;
+      if (cleanHwid) {
+        prevUser.hwidDisplay = cleanHwid;
+        prevUser.hwidSource = hwidSource;
+        prevUser.hwidHashPrefix = hwidHashPrefix;
+      }
       if (!opts.heartbeat) {
         prevUser.useCount = (prevUser.useCount || 0) + 1;
       }
@@ -733,6 +794,9 @@ export async function verifyLicenseKey(opts: {
         useCount: 1,
         playedMs: 0,
         offline: false,
+        hwidDisplay: cleanHwid || null,
+        hwidSource,
+        hwidHashPrefix,
       };
     }
 

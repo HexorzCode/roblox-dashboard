@@ -8,6 +8,9 @@ export interface KeyUserUsage {
   useCount: number;
   playedMs?: number;
   offline?: boolean;
+  hwidDisplay?: string | null;
+  hwidSource?: string | null;
+  hwidHashPrefix?: string | null;
 }
 
 export interface KeyUserView {
@@ -18,6 +21,17 @@ export interface KeyUserView {
   useCount: number;
   playedMs: number;
   active: boolean;
+  hwidDisplay: string | null;
+  hwidSource: string | null;
+  hwidHashPrefix: string | null;
+}
+
+export interface HwidMismatchInfo {
+  username: string | null;
+  hwidDisplay: string;
+  hwidSource: string | null;
+  hwidHashPrefix: string;
+  at: number;
 }
 
 export interface LicenseKeyRecord {
@@ -29,6 +43,11 @@ export interface LicenseKeyRecord {
   note: string;
   bindHwid: boolean;
   hwidHash: string | null;
+  hwidDisplay?: string | null;
+  hwidSource?: string | null;
+  hwidBoundAt?: number | null;
+  hwidMismatchCount?: number;
+  lastMismatch?: HwidMismatchInfo | null;
   lastUsedAt: number | null;
   useCount: number;
   lastUsername: string | null;
@@ -85,6 +104,12 @@ export interface PublicKeyView {
   note: string;
   bindHwid: boolean;
   hwidBound: boolean;
+  hwidDisplay: string | null;
+  hwidSource: string | null;
+  hwidHashPrefix: string | null;
+  hwidBoundAt: number | null;
+  hwidMismatchCount: number;
+  lastMismatch: HwidMismatchInfo | null;
   lastUsedAt: number | null;
   useCount: number;
   lastUsername: string | null;

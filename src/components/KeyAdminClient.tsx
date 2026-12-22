@@ -23,6 +23,14 @@ function fmtPlayed(ms: number): string {
   return `played ${h}h ${m}m`;
 }
 
+function fmtShortHwid(hwid: string | null | undefined, prefix?: string | null): string {
+  if (hwid) {
+    return hwid.length > 18 ? `${hwid.slice(0, 8)}...${hwid.slice(-6)}` : hwid;
+  }
+  if (prefix) return `#${prefix}`;
+  return '—';
+}
+
 export default function KeyAdminClient() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -251,7 +259,15 @@ export default function KeyAdminClient() {
         k.key.toLowerCase().includes(q) ||
         k.note.toLowerCase().includes(q) ||
         (k.lastUsername || '').toLowerCase().includes(q) ||
-        (k.users || []).some((u) => u.username.toLowerCase().includes(q))
+        (k.hwidDisplay || '').toLowerCase().includes(q) ||
+        (k.hwidHashPrefix || '').toLowerCase().includes(q) ||
+        (k.lastMismatch?.username || '').toLowerCase().includes(q) ||
+        (k.lastMismatch?.hwidDisplay || '').toLowerCase().includes(q) ||
+        (k.users || []).some(
+          (u) =>
+            u.username.toLowerCase().includes(q) ||
+            (u.hwidDisplay || '').toLowerCase().includes(q)
+        )
       );
     });
   }, [keys, filter, search]);
@@ -555,7 +571,7 @@ export default function KeyAdminClient() {
             className="kx-input kx-search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search key, note, or username..."
+            placeholder="Search key, username, note, or HWID..."
           />
         </div>
 
@@ -602,11 +618,55 @@ export default function KeyAdminClient() {
                     </td>
                     <td>{item.expiresAt ? fmtDate(item.expiresAt) : 'Permanent'}</td>
                     <td>
-                      {!item.bindHwid
-                        ? 'Unlocked'
-                        : item.hwidBound
-                          ? 'Bound'
-                          : 'Unbound'}
+                      <div className="kx-hwid-cell">
+                        <div className="kx-hwid-top">
+                          {!item.bindHwid ? (
+                            <span className="kx-pill-muted">Unlocked</span>
+                          ) : item.hwidBound ? (
+                            <span className="kx-pill-ok">Bound</span>
+                          ) : (
+                            <span className="kx-pill-warn">Unbound</span>
+                          )}
+                          {item.hwidSource && (
+                            <span className="kx-hwid-source mono">{item.hwidSource}</span>
+                          )}
+                          {item.hwidMismatchCount > 0 && (
+                            <span
+                              className="kx-pill-err"
+                              title={
+                                item.lastMismatch
+                                  ? `Last mismatch: ${item.lastMismatch.username || 'unknown'} (${item.lastMismatch.hwidDisplay}) at ${fmtDate(item.lastMismatch.at)}`
+                                  : `${item.hwidMismatchCount} HWID mismatch attempt(s)`
+                              }
+                            >
+                              {item.hwidMismatchCount} mismatch
+                            </span>
+                          )}
+                        </div>
+                        {(item.hwidDisplay || item.hwidHashPrefix) && (
+                          <div className="kx-hwid-val">
+                            <code
+                              className="mono"
+                              title={
+                                item.hwidDisplay
+                                  ? `HWID: ${item.hwidDisplay}${item.hwidBoundAt ? ` • Bound: ${fmtDate(item.hwidBoundAt)}` : ''}`
+                                  : `Hash prefix: ${item.hwidHashPrefix} (re-verify to populate raw HWID)`
+                              }
+                            >
+                              {fmtShortHwid(item.hwidDisplay, item.hwidHashPrefix)}
+                            </code>
+                            {item.hwidDisplay && (
+                              <button
+                                type="button"
+                                className="kx-btn-xs"
+                                onClick={() => copyText(item.hwidDisplay!, 'HWID disalin!')}
+                              >
+                                Copy
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td>
                       <div className="kx-users-cell">
@@ -622,7 +682,7 @@ export default function KeyAdminClient() {
                               <span
                                 key={u.username}
                                 className={u.active ? 'kx-user-chip active' : 'kx-user-chip'}
-                                title={`${u.username} • ${fmtPlayed(u.playedMs)} • ${u.useCount}x • Last seen: ${fmtDate(u.lastSeenAt)}`}
+                                title={`${u.username} • ${fmtPlayed(u.playedMs)} • ${u.useCount}x • HWID: ${u.hwidDisplay || u.hwidHashPrefix || '—'} • Last seen: ${fmtDate(u.lastSeenAt)}`}
                               >
                                 <span className="kx-user-dot" />
                                 {u.username}
