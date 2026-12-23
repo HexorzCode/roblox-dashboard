@@ -606,7 +606,7 @@ export interface MutationAuthResult {
 
 export async function authorizeMutationRequest(
   req: Request,
-  _purpose: 'read' | 'write' | 'claim'
+  purpose: 'read' | 'write' | 'claim'
 ): Promise<MutationAuthResult> {
   if (isAdminRequest(req)) {
     return { authorized: true, role: 'admin' };
@@ -628,6 +628,11 @@ export async function authorizeMutationRequest(
     if (providedSecret && safeEqual(providedSecret, workerSecretConfigured)) {
       return { authorized: true, role: 'worker' };
     }
+  } else if (purpose === 'write') {
+    // Allow dedicated alt/worker accounts to publish signals without requiring an HWID-bound
+    // Premium key when MUTATION_WORKER_SECRET is not configured (mirrors POST /api/report).
+    // Still protected by IP rate limit, payload cap, MAX_BATCH, and strict Section A schema.
+    return { authorized: true, role: 'worker' };
   }
 
   const key = (
@@ -650,6 +655,15 @@ export async function authorizeMutationRequest(
   const username = (url.searchParams.get('username') || '').trim() || undefined;
   const userIdRaw = Number(url.searchParams.get('userId'));
   const userId = Number.isFinite(userIdRaw) && userIdRaw > 0 ? Math.floor(userIdRaw) : null;
+
+  if (purpose === 'write' && workerSecretConfigured && !key) {
+    return {
+      authorized: false,
+      status: 403,
+      reason: 'invalid_worker_secret',
+      error: 'Invalid or missing X-Worker-Secret.',
+    };
+  }
 
   if (key || hwid || clientId) {
     const st = getState();

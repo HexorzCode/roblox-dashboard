@@ -80,6 +80,7 @@ export async function POST(req: Request) {
 
   const auth = await authorizeMutationRequest(req, 'write');
   if (!auth.authorized) {
+    console.warn('[mutations][POST] rejected', auth.status, auth.reason);
     return jsonResponse(
       { ok: false, reason: auth.reason, error: auth.error },
       auth.status || 401
