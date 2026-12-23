@@ -49,7 +49,7 @@ local player = getLocalPlayer()
 local w = workspace
 
 if type(_G.__HexaMutationWorkerCleanup) == "function" then
-	pcall(_G.__HexaMutationWorkerCleanup)
+	pcall(_G.__HexaMutationWorkerCleanup, true)
 end
 
 local workerToken = {}
@@ -1644,15 +1644,17 @@ local function updateUI()
 	startBtn.BackgroundColor3 = if state.running then Color3.fromRGB(220, 38, 38) else Color3.fromRGB(46, 139, 87)
 end
 
-local function cleanupAll()
+local function cleanupAll(isReload: boolean?)
 	_G.__HexaMutationWorkerToken = {}
-	state.running = false
 	teleportQueued = false
-	if type(fnClearQueueTeleport) == "function" then
-		pcall(fnClearQueueTeleport)
+	if isReload ~= true then
+		state.running = false
+		if type(fnClearQueueTeleport) == "function" then
+			pcall(fnClearQueueTeleport)
+		end
+		saveConfig()
+		unregisterWorker()
 	end
-	saveConfig()
-	unregisterWorker()
 	if onTpConn and onTpConn.Connected then
 		pcall(function() onTpConn:Disconnect() end)
 	end
@@ -1670,7 +1672,9 @@ local function cleanupAll()
 	end
 end
 _G.__HexaMutationWorkerCleanup = cleanupAll
-closeBtn.MouseButton1Click:Connect(cleanupAll)
+closeBtn.MouseButton1Click:Connect(function()
+	cleanupAll(false)
+end)
 
 -- Worker heartbeat loop
 syncWorkerRegistry()
