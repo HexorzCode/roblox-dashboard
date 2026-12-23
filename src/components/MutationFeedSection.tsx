@@ -293,8 +293,8 @@ export default function MutationFeedSection({
               {groupedServers.map((group) => {
                 const joinSnippet = `game:GetService("TeleportService"):TeleportToPlaceInstance(${group.placeId}, "${group.jobId}")`;
                 return (
-                  <article key={group.jobId} className="trade-row">
-                    <div className="trade-row-main">
+                  <article key={group.jobId} className="trade-row mut-server-card">
+                    <div className="mut-server-head">
                       <div className="trade-row-top mono">
                         <span className="trade-chip">
                           Job: {group.jobId.slice(0, 12)}...
@@ -322,67 +322,65 @@ export default function MutationFeedSection({
                         )}
                       </div>
 
-                      <div className="mut-group-items">
-                        {group.items.map((item) => (
-                          <div key={item.id} className="mut-item-row">
-                            <span className="trade-chip trade-chip-mut">{item.mutation}</span>
-                            {item.sizePercent > 0 && (
-                              <span className="trade-chip trade-chip-giant mono">
-                                Giant +{Math.round(item.sizePercent)}%
-                              </span>
-                            )}
-                            <strong>{item.fruitName}</strong>
-                            <span className="badge badge-storage mono">
-                              Z{item.zone} • {item.zoneName}
-                            </span>
-                            <span className="mut-item-pos mono">
-                              Pos: ({Math.round(item.position.x)}, {Math.round(item.position.y)},{' '}
-                              {Math.round(item.position.z)})
-                            </span>
-                            {statusFilter === 'all' &&
-                              item.effectiveStatus !== group.effectiveStatus && (
-                                <span className="trade-chip mono">
-                                  {item.effectiveStatus.toUpperCase()}
-                                </span>
-                              )}
-                          </div>
-                        ))}
+                      <div className="trade-panel-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => void copyText(group.jobId, 'JobId')}
+                        >
+                          Copy JobId
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => void copyText(joinSnippet, 'Join Snippet')}
+                        >
+                          Copy Join
+                        </button>
+                        {group.activeIds.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => onUpdateStatuses(group.activeIds, 'claimed')}
+                            >
+                              Claim
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => onUpdateStatuses(group.activeIds, 'expired')}
+                            >
+                              Expire
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    <div className="trade-panel-actions">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => void copyText(group.jobId, 'JobId')}
-                      >
-                        Copy JobId
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => void copyText(joinSnippet, 'Join Snippet')}
-                      >
-                        Copy Join
-                      </button>
-                      {group.activeIds.length > 0 && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onUpdateStatuses(group.activeIds, 'claimed')}
-                          >
-                            Claim
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onUpdateStatuses(group.activeIds, 'expired')}
-                          >
-                            Expire
-                          </button>
-                        </>
-                      )}
+                    <div className="mut-group-items">
+                      {group.items.map((item) => (
+                        <div
+                          key={item.id}
+                          className="mut-item-row"
+                          title={`${item.mutation} ${item.fruitName} • Z${item.zone} ${item.zoneName} • Pos (${Math.round(item.position.x)}, ${Math.round(item.position.y)}, ${Math.round(item.position.z)})`}
+                        >
+                          <span className="trade-chip trade-chip-mut">{item.mutation}</span>
+                          {item.sizePercent > 0 && (
+                            <span className="trade-chip trade-chip-giant mono">
+                              Giant +{Math.round(item.sizePercent)}%
+                            </span>
+                          )}
+                          <strong>{item.fruitName}</strong>
+                          <span className="mut-item-zone mono">Z{item.zone}</span>
+                          {statusFilter === 'all' &&
+                            item.effectiveStatus !== group.effectiveStatus && (
+                              <span className="trade-chip mono">
+                                {item.effectiveStatus.toUpperCase()}
+                              </span>
+                            )}
+                        </div>
+                      ))}
                     </div>
                   </article>
                 );
