@@ -105,7 +105,7 @@ local VISITED_MAX = 200
 local SERVER_CACHE_TTL_SEC = 180
 local WORKER_TTL_SEC = 45
 local LOCAL_MIRROR_CAP = 50
-local DEFAULT_SIGNAL_TTL_SEC = 300
+local DEFAULT_SIGNAL_TTL_SEC = 0
 
 math.randomseed(math.floor(os.clock() * 1000) + player.UserId)
 
@@ -376,7 +376,10 @@ local function loadConfig()
 	if type(saved.workerSecret) == "string" then state.workerSecret = trimStr(saved.workerSecret) end
 	if type(saved.webhookEnabled) == "boolean" then state.webhookEnabled = saved.webhookEnabled end
 	if type(saved.webhookUrl) == "string" then state.webhookUrl = trimStr(saved.webhookUrl) end
-	if type(saved.signalTtlSec) == "number" then state.signalTtlSec = math.clamp(math.floor(saved.signalTtlSec), 60, 1800) end
+	if type(saved.signalTtlSec) == "number" then
+		local ttlVal = math.floor(saved.signalTtlSec)
+		state.signalTtlSec = if ttlVal <= 0 then 0 else math.clamp(ttlVal, 60, 14400)
+	end
 	if type(saved.hopsCount) == "number" then state.hopsCount = math.max(0, math.floor(saved.hopsCount)) end
 	if type(saved.sentCount) == "number" then state.sentCount = math.max(0, math.floor(saved.sentCount)) end
 	if type(saved.running) == "boolean" then state.running = saved.running end
@@ -619,16 +622,17 @@ local function buildSignal(kind: string, inst: Instance, zone: number, fruitName
 	end)
 	local px, py, pz = round2(posVec.X), round2(posVec.Y), round2(posVec.Z)
 	local detectedAt = os.time()
-	local ttl = math.clamp(math.floor(tonumber(state.signalTtlSec) or DEFAULT_SIGNAL_TTL_SEC), 60, 1800)
-	local expiresAt = detectedAt + ttl
+	local expiresAt = 0
 
-	-- Clamp expiresAt to CurtainNextClose so signals expire cleanly at forest reset
+	-- Set expiresAt strictly to CurtainNextClose (night forest reset), or 0 (no timer expiry) if unknown
 	local _, _, nextCloseServer, _ = getNightInfo()
 	if nextCloseServer > 0 then
 		local nowServer = w:GetServerTimeNow()
 		local remSec = math.floor(nextCloseServer - nowServer)
-		if remSec > 15 and remSec < ttl then
-			expiresAt = detectedAt + remSec
+		if remSec > 15 then
+			expiresAt = detectedAt + math.min(remSec, 4 * 3600)
+		elseif remSec > 0 then
+			expiresAt = detectedAt + 30
 		end
 	end
 
@@ -838,8 +842,11 @@ local function writeLocalMirror(newSignals: { MutationSignal }): boolean
 	local existing = readJsonFile(LOCAL_SIGNAL_PATH)
 	if type(existing) == "table" and type(existing.signals) == "table" then
 		for _, item in ipairs(existing.signals) do
-			if type(item) == "table" and type(item.id) == "string" and (tonumber(item.expiresAt) or 0) > nowUnix then
-				mergedById[item.id] = item
+			if type(item) == "table" and type(item.id) == "string" then
+				local exp = tonumber(item.expiresAt) or 0
+				if exp == 0 or exp > nowUnix then
+					mergedById[item.id] = item
+				end
 			end
 		end
 	end
@@ -860,6 +867,83 @@ local function writeLocalMirror(newSignals: { MutationSignal }): boolean
 		serverTime = nowUnix,
 		signals = list,
 	})
+end
+
+local function clearLocalMirrorJob(targetJobId: string)
+	if not state.localMirrorEnabled or targetJobId == "" then
+		return
+	end
+	local existing = readJsonFile(LOCAL_SIGNAL_PATH)
+	if type(existing) ~= "table" or type(existing.signals) ~= "table" then
+		return
+	end
+	local kept: { MutationSignal } = {}
+	local removed = 0
+	for _, item in ipairs(existing.signals) do
+		if type(item) == "table" and tostring(item.jobId or "") == targetJobId then
+			removed += 1
+		elseif type(item) == "table" then
+			table.insert(kept, item)
+		end
+	end
+	if removed > 0 then
+		writeJsonFile(LOCAL_SIGNAL_PATH, {
+			serverTime = os.time(),
+			signals = kept,
+		})
+	end
+end
+
+local lastNightAckCycleKey = ""
+
+local function ackServerNightReset(targetJobId: string)
+	if targetJobId == "" then
+		return
+	end
+	clearLocalMirrorJob(targetJobId)
+	local rawUrl = trimStr(state.dashboardUrl)
+	if rawUrl == "" or not string.find(rawUrl, "^https?://") or type(fnRequest) ~= "function" then
+		return
+	end
+	local baseUrl = string.match(rawUrl, "^([^?]+)") or rawUrl
+	baseUrl = (string.gsub(baseUrl, "/+$", ""))
+	baseUrl = (string.gsub(baseUrl, "/active$", ""))
+	baseUrl = (string.gsub(baseUrl, "/ack$", ""))
+	baseUrl = (string.gsub(baseUrl, "/+$", ""))
+	local ackUrl = baseUrl .. "/ack"
+
+	local keyStr, hwid, clientId = resolveAuthCredentials()
+	local headers: { [string]: string } = {
+		["Content-Type"] = "application/json",
+	}
+	if state.workerSecret ~= "" then
+		headers["X-Worker-Secret"] = state.workerSecret
+		headers["Authorization"] = "Bearer " .. state.workerSecret
+	end
+	if keyStr ~= "" then
+		headers["X-HexaHub-Key"] = keyStr
+		if hwid ~= "" then headers["X-HexaHub-Hwid"] = hwid end
+		if clientId ~= "" then headers["X-HexaHub-ClientId"] = clientId end
+	end
+	if state.workerSecret == "" and keyStr == "" then
+		return
+	end
+	local okEnc, body = pcall(HttpService.JSONEncode, HttpService, {
+		jobId = targetJobId,
+		status = "expired",
+		scope = "server",
+		reason = "night_reset",
+	})
+	if okEnc and type(body) == "string" then
+		task.spawn(function()
+			pcall(fnRequest, {
+				Url = ackUrl,
+				Method = "POST",
+				Headers = headers,
+				Body = body,
+			})
+		end)
+	end
 end
 
 -- Publish 2: Dashboard API (POST /api/mutations)
@@ -1706,6 +1790,15 @@ task.spawn(function()
 					hopToNextServer("WorkerSplit")
 				end
 			else
+				local curtainClosedNow = treesInst ~= nil and treesInst:GetAttribute("CurtainClosed") == true
+				if curtainClosedNow then
+					local openAtStr = tostring(treesInst:GetAttribute("CurtainOpenAt") or "")
+					local cycleKey = game.JobId .. "|" .. (if openAtStr ~= "" then openAtStr else tostring(math.floor(w:GetServerTimeNow() / 120)))
+					if cycleKey ~= lastNightAckCycleKey then
+						lastNightAckCycleKey = cycleKey
+						ackServerNightReset(game.JobId)
+					end
+				end
 				local isNight, _, _, nightLabel = getNightInfo()
 				if state.pauseHopOnNight and isNight then
 					state.statusText = "Night Pause: " .. nightLabel

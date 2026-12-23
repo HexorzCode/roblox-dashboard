@@ -53,11 +53,13 @@ export default function MutationFeedSection({
   const enriched = useMemo<EnrichedSignal[]>(() => {
     return signals.map((sig) => {
       const effectiveStatus: MutationSignalStatus =
-        sig.status === 'active' && nowSec >= sig.expiresAt ? 'expired' : sig.status;
+        sig.status === 'active' && sig.expiresAt > 0 && nowSec >= sig.expiresAt
+          ? 'expired'
+          : sig.status;
       return {
         ...sig,
         effectiveStatus,
-        remSec: Math.max(0, sig.expiresAt - nowSec),
+        remSec: sig.expiresAt > 0 ? Math.max(0, sig.expiresAt - nowSec) : 0,
       };
     });
   }, [signals, nowSec]);
@@ -126,7 +128,7 @@ export default function MutationFeedSection({
       }
       if (sig.expiresAt > grp.maxExpiresAt) {
         grp.maxExpiresAt = sig.expiresAt;
-        grp.remSec = Math.max(0, grp.maxExpiresAt - nowSec);
+        grp.remSec = grp.maxExpiresAt > 0 ? Math.max(0, grp.maxExpiresAt - nowSec) : 0;
       }
       if (sig.effectiveStatus === 'active') {
         grp.activeIds.push(sig.id);
@@ -296,7 +298,9 @@ export default function MutationFeedSection({
                         </span>
                         {group.effectiveStatus === 'active' ? (
                           <span className="trade-chip trade-chip-giant">
-                            Sisa {formatRemainingSec(group.remSec)}
+                            {group.maxExpiresAt > 0
+                              ? `Reset malam ${formatRemainingSec(group.remSec)}`
+                              : 'Aktif (cek client / malam)'}
                           </span>
                         ) : (
                           <span className="trade-chip">

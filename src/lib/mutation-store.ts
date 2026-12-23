@@ -11,10 +11,12 @@ import type {
 } from '@/types/dashboard';
 
 export const DEFAULT_PLACE_ID = 86473586185495;
-export const DEFAULT_TTL_SEC = 300;
+export const DEFAULT_TTL_SEC = 0; // 0 = no arbitrary timer expiry; expires only on night reset or client hop ACK
+export const MAX_NIGHT_TTL_SEC = 4 * 3600;
 export const MAX_BATCH = 50;
 export const MAX_STORED_SIGNALS = 300;
 export const PRUNE_AFTER_EXPIRED_SEC = 7200;
+export const PRUNE_MAX_AGE_SEC = 86400;
 
 const LOCAL_FILE = path.join(process.cwd(), 'mutations.json');
 const REDIS_SIGNALS_KEY = 'hx:mutation_signals';
@@ -121,10 +123,19 @@ function normalizePosition(raw: unknown): MutationPosition {
 }
 
 function withEffectiveStatus(rec: MutationSignalRecord, nowSec: number): MutationSignalRecord {
-  if (rec.status === 'active' && nowSec >= rec.expiresAt) {
+  if (rec.status === 'active' && rec.expiresAt > 0 && nowSec >= rec.expiresAt) {
     return { ...rec, status: 'expired' };
   }
   return rec;
+}
+
+function shouldPruneSignal(rec: MutationSignalRecord, nowSec: number): boolean {
+  const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
+  const hardCutoff = nowSec - PRUNE_MAX_AGE_SEC;
+  if (rec.expiresAt > 0 && rec.expiresAt < cutoff) return true;
+  if (rec.status !== 'active' && rec.detectedAt < cutoff) return true;
+  if (rec.detectedAt < hardCutoff) return true;
+  return false;
 }
 
 export function redactMutationSignal(rec: MutationSignalRecord): MutationSignalRecord {
@@ -162,11 +173,17 @@ export function normalizeMutationSignalInput(
     .slice(0, 64) || 'worker';
 
   const detectedAt = normalizeTimestampSec(obj.detectedAt ?? obj.ts, nowSec);
-  const rawExpires = normalizeTimestampSec(obj.expiresAt, detectedAt + DEFAULT_TTL_SEC);
-  const expiresAt = Math.min(Math.max(rawExpires, detectedAt + 30), detectedAt + 1800);
+  const rawExpiresNum = Number(obj.expiresAt);
+  let expiresAt = 0;
+  if (Number.isFinite(rawExpiresNum) && rawExpiresNum > 0) {
+    const normExp = normalizeTimestampSec(rawExpiresNum, 0);
+    if (normExp > 0) {
+      expiresAt = Math.min(Math.max(normExp, detectedAt + 30), detectedAt + MAX_NIGHT_TTL_SEC);
+    }
+  }
 
   let status = normalizeStatus(obj.status);
-  if (status === 'active' && nowSec >= expiresAt) {
+  if (status === 'active' && expiresAt > 0 && nowSec >= expiresAt) {
     status = 'expired';
   }
 
@@ -222,7 +239,14 @@ export interface MutationListFilters {
 
 async function prunePgSignals(sql: Awaited<ReturnType<typeof ensurePg>>, nowSec: number): Promise<void> {
   const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
-  await sql.query(`DELETE FROM hx_mutation_signals WHERE expires_at < $1`, [cutoff]);
+  const hardCutoff = nowSec - PRUNE_MAX_AGE_SEC;
+  await sql.query(
+    `DELETE FROM hx_mutation_signals
+     WHERE (expires_at > 0 AND expires_at < $1)
+        OR (status <> 'active' AND detected_at < $1)
+        OR detected_at < $2`,
+    [cutoff, hardCutoff]
+  );
   await sql.query(
     `DELETE FROM hx_mutation_signals
      WHERE id IN (
@@ -274,7 +298,11 @@ export async function upsertMutationSignals(
              size_percent = EXCLUDED.size_percent,
              worker_username = EXCLUDED.worker_username,
              detected_at = GREATEST(hx_mutation_signals.detected_at, EXCLUDED.detected_at),
-             expires_at = GREATEST(hx_mutation_signals.expires_at, EXCLUDED.expires_at),
+             expires_at = CASE
+               WHEN EXCLUDED.expires_at = 0 THEN 0
+               WHEN hx_mutation_signals.expires_at = 0 THEN EXCLUDED.expires_at
+               ELSE GREATEST(hx_mutation_signals.expires_at, EXCLUDED.expires_at)
+             END,
              status = CASE
                WHEN hx_mutation_signals.status = 'claimed' THEN 'claimed'
                ELSE EXCLUDED.status
@@ -326,11 +354,10 @@ export async function upsertMutationSignals(
         if (parsed) entries.push(parsed);
       }
     }
-    const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
     const sorted = entries.sort((a, b) => b.detectedAt - a.detectedAt);
     const toDelete: string[] = [];
     for (let i = 0; i < sorted.length; i++) {
-      if (i >= MAX_STORED_SIGNALS || sorted[i].expiresAt < cutoff) {
+      if (i >= MAX_STORED_SIGNALS || shouldPruneSignal(sorted[i], nowSec)) {
         toDelete.push(sorted[i].id);
       }
     }
@@ -344,15 +371,14 @@ export async function upsertMutationSignals(
   for (const r of accepted) {
     const prev = map.get(r.id);
     if (prev && prev.status === 'claimed') {
-      map.set(r.id, { ...r, status: 'claimed', detectedAt: Math.max(prev.detectedAt, r.detectedAt), expiresAt: Math.max(prev.expiresAt, r.expiresAt) });
+      map.set(r.id, { ...r, status: 'claimed', detectedAt: Math.max(prev.detectedAt, r.detectedAt), expiresAt: r.expiresAt === 0 ? 0 : Math.max(prev.expiresAt, r.expiresAt) });
     } else {
       map.set(r.id, r);
     }
   }
-  const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
   const sorted = Array.from(map.values()).sort((a, b) => b.detectedAt - a.detectedAt);
   for (let i = 0; i < sorted.length; i++) {
-    if (i >= MAX_STORED_SIGNALS || sorted[i].expiresAt < cutoff) {
+    if (i >= MAX_STORED_SIGNALS || shouldPruneSignal(sorted[i], nowSec)) {
       map.delete(sorted[i].id);
     }
   }
@@ -412,12 +438,12 @@ export async function listMutationSignals(
     }
     if (statusFilter === 'active') {
       params.push(nowSec);
-      conds.push(`status = 'active' AND expires_at > $${params.length}`);
+      conds.push(`status = 'active' AND (expires_at = 0 OR expires_at > $${params.length})`);
     } else if (statusFilter === 'claimed') {
       conds.push(`status = 'claimed'`);
     } else if (statusFilter === 'expired') {
       params.push(nowSec);
-      conds.push(`(status = 'expired' OR (status = 'active' AND expires_at <= $${params.length}))`);
+      conds.push(`(status = 'expired' OR (status = 'active' AND expires_at > 0 AND expires_at <= $${params.length}))`);
     }
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
     const fetchCap = wantedMuts.length > 0 ? 200 : limit;
@@ -518,6 +544,84 @@ export async function updateMutationSignalStatus(
   return withEffectiveStatus(updated, nowSec);
 }
 
+export async function updateMutationSignalsByJobId(
+  jobId: string,
+  status: MutationSignalStatus,
+  opts: { onlyActive?: boolean } = {}
+): Promise<MutationSignalRecord[]> {
+  const cleanJobId = jobId.trim();
+  if (!cleanJobId) return [];
+  const onlyActive = opts.onlyActive ?? true;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      onlyActive
+        ? `UPDATE hx_mutation_signals
+           SET status = $2,
+               data = jsonb_set(data, '{status}', to_jsonb($2::text))
+           WHERE job_id = $1 AND status = 'active'
+           RETURNING data, status`
+        : `UPDATE hx_mutation_signals
+           SET status = $2,
+               data = jsonb_set(data, '{status}', to_jsonb($2::text))
+           WHERE job_id = $1
+           RETURNING data, status`,
+      [cleanJobId, status]
+    )) as Array<{ data: unknown; status: string }>;
+    const updated: MutationSignalRecord[] = [];
+    for (const row of rows) {
+      const parsed = parseJsonRow<MutationSignalRecord>(row.data);
+      if (parsed) {
+        parsed.status = normalizeStatus(row.status);
+        updated.push(withEffectiveStatus(parsed, nowSec));
+      }
+    }
+    return updated;
+  }
+
+  if (isRedisConfigured()) {
+    const rawAll = await redisCommand<unknown>(['HGETALL', REDIS_SIGNALS_KEY]);
+    const updated: MutationSignalRecord[] = [];
+    const cmds: (string | number)[][] = [];
+    if (Array.isArray(rawAll)) {
+      for (let i = 0; i + 1 < rawAll.length; i += 2) {
+        try {
+          const parsed = JSON.parse(String(rawAll[i + 1])) as MutationSignalRecord;
+          if (parsed.jobId !== cleanJobId) continue;
+          const eff = withEffectiveStatus(parsed, nowSec);
+          if (onlyActive && eff.status !== 'active' && parsed.status !== 'active') continue;
+          const nextRec: MutationSignalRecord = { ...parsed, status };
+          cmds.push(['HSET', REDIS_SIGNALS_KEY, String(rawAll[i]), JSON.stringify(nextRec)]);
+          updated.push(withEffectiveStatus(nextRec, nowSec));
+        } catch {
+          // skip corrupt entry
+        }
+      }
+    }
+    if (cmds.length > 0) {
+      await redisPipeline(cmds);
+    }
+    return updated;
+  }
+
+  const map = loadLocalMap();
+  const updated: MutationSignalRecord[] = [];
+  let changed = false;
+  for (const [id, rec] of map.entries()) {
+    if (rec.jobId !== cleanJobId) continue;
+    const eff = withEffectiveStatus(rec, nowSec);
+    if (onlyActive && eff.status !== 'active' && rec.status !== 'active') continue;
+    const nextRec: MutationSignalRecord = { ...rec, status };
+    map.set(id, nextRec);
+    updated.push(withEffectiveStatus(nextRec, nowSec));
+    changed = true;
+  }
+  if (changed) saveLocalMap(map);
+  return updated;
+}
+
 export async function deleteMutationSignal(id: string): Promise<boolean> {
   const cleanId = id.trim();
   if (!cleanId) return false;
@@ -550,7 +654,7 @@ export async function clearMutationSignals(mode: 'expired' | 'all' = 'expired'):
       return rows.length;
     }
     const rows = (await sql.query(
-      `DELETE FROM hx_mutation_signals WHERE status = 'expired' OR expires_at <= $1 RETURNING id`,
+      `DELETE FROM hx_mutation_signals WHERE status = 'expired' OR (expires_at > 0 AND expires_at <= $1) RETURNING id`,
       [nowSec]
     )) as Array<{ id: string }>;
     return rows.length;
@@ -568,7 +672,8 @@ export async function clearMutationSignals(mode: 'expired' | 'all' = 'expired'):
       for (let i = 0; i + 1 < rawAll.length; i += 2) {
         try {
           const rec = JSON.parse(String(rawAll[i + 1])) as MutationSignalRecord;
-          if (rec.status === 'expired' || Number(rec.expiresAt || 0) <= nowSec) {
+          const exp = Number(rec.expiresAt || 0);
+          if (rec.status === 'expired' || (exp > 0 && exp <= nowSec)) {
             toDelete.push(String(rawAll[i]));
           }
         } catch {
@@ -591,7 +696,7 @@ export async function clearMutationSignals(mode: 'expired' | 'all' = 'expired'):
   }
   let removed = 0;
   for (const [id, rec] of map.entries()) {
-    if (rec.status === 'expired' || rec.expiresAt <= nowSec) {
+    if (rec.status === 'expired' || (rec.expiresAt > 0 && rec.expiresAt <= nowSec)) {
       map.delete(id);
       removed += 1;
     }
