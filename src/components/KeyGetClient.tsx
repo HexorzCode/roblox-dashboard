@@ -4,6 +4,10 @@ import { useState } from 'react';
 
 const DISCORD_INVITE_URL = 'https://discord.gg/GY64DXP6dz';
 const YOUTUBE_CHANNEL_URL = 'https://www.youtube.com/@Hexablox187';
+const DIRECT_LINKS = [
+  'https://uplcm.com/4/12550227',
+  'https://uplcm.com/4/12549467',
+];
 
 interface Props {
   ttlHours: number;
@@ -11,12 +15,20 @@ interface Props {
 }
 
 export default function KeyGetClient({ ttlHours, lootlabsConfigured }: Props) {
+  const [directLinkStep, setDirectLinkStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [redirecting, setRedirecting] = useState(false);
   const [redirectUrl, setRedirectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function handleStart() {
+    if (directLinkStep < DIRECT_LINKS.length) {
+      const targetUrl = DIRECT_LINKS[directLinkStep];
+      setDirectLinkStep((prev) => prev + 1);
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
     setLoading(true);
     setRedirecting(false);
     setRedirectUrl(null);
