@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AccountCard from '@/components/AccountCard';
 import FruitInventorySection from '@/components/FruitInventorySection';
 import MarketLogSection from '@/components/MarketLogSection';
+import MutationFeedSection from '@/components/MutationFeedSection';
 import OverallTrendChart from '@/components/OverallTrendChart';
 import ScriptModal from '@/components/ScriptModal';
 import TradeLogSection from '@/components/TradeLogSection';
@@ -23,6 +24,8 @@ import type {
   DashboardSnapshot,
   FilterMode,
   MarketTransactionRecord,
+  MutationSignalRecord,
+  MutationSignalStatus,
   SortMode,
   TradeRecord,
 } from '@/types/dashboard';
@@ -33,6 +36,7 @@ const CLOUD_POLL_INTERVAL_MS = 8000;
 
 interface DashboardClientProps {
   initialSnapshot: DashboardSnapshot;
+  initialMutations?: MutationSignalRecord[];
 }
 
 function playOfflineBeep() {
@@ -61,12 +65,16 @@ function playOfflineBeep() {
   }
 }
 
-export default function DashboardClient({ initialSnapshot }: DashboardClientProps) {
+export default function DashboardClient({
+  initialSnapshot,
+  initialMutations = [],
+}: DashboardClientProps) {
   const [accounts, setAccounts] = useState<AccountRecord[]>(initialSnapshot.accounts);
   const [trades, setTrades] = useState<TradeRecord[]>(initialSnapshot.trades || []);
   const [marketTransactions, setMarketTransactions] = useState<MarketTransactionRecord[]>(
     initialSnapshot.marketTransactions || []
   );
+  const [mutations, setMutations] = useState<MutationSignalRecord[]>(initialMutations);
   const [storageMode, setStorageMode] = useState<StorageMode>(
     initialSnapshot.storageMode === 'postgres'
       ? 'postgres'
@@ -140,7 +148,12 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
 
   const refreshSnapshot = useCallback(async () => {
     try {
-      const res = await fetch('/api/accounts', { cache: 'no-store' });
+      const [accRes, mutRes] = await Promise.allSettled([
+        fetch('/api/accounts', { cache: 'no-store' }),
+        fetch('/api/mutations?status=all&limit=100', { cache: 'no-store' }),
+      ]);
+      if (accRes.status === 'rejected') throw accRes.reason;
+      const res = accRes.value;
       if (res.status === 401) {
         window.location.reload();
         return;
@@ -148,6 +161,12 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as DashboardSnapshot;
       applySnapshot(data);
+      if (mutRes.status === 'fulfilled' && mutRes.value.ok) {
+        const mutData = (await mutRes.value.json()) as { signals?: MutationSignalRecord[] };
+        if (Array.isArray(mutData.signals)) {
+          setMutations(mutData.signals);
+        }
+      }
       setConnState('live');
       setConnText(data.storageMode === 'local' ? 'Live (Polling)' : 'Live (Cloud)');
     } catch {
@@ -413,6 +432,34 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
     }
   };
 
+  const handleUpdateMutationStatus = async (id: string, status: MutationSignalStatus) => {
+    try {
+      const res = await fetch(`/api/mutations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      showToast(`Sinyal mutasi ditandai ${status.toUpperCase()}`);
+      void refreshSnapshot();
+    } catch {
+      showToast('Gagal memperbarui status sinyal mutasi');
+    }
+  };
+
+  const handleClearMutations = async (mode: 'expired' | 'all') => {
+    try {
+      const res = await fetch(`/api/mutations?mode=${encodeURIComponent(mode)}`, {
+        method: 'DELETE',
+      });
+      const data = (await res.json()) as { cleared?: number };
+      showToast(`${data.cleared || 0} sinyal mutasi dibersihkan`);
+      void refreshSnapshot();
+    } catch {
+      showToast('Gagal membersihkan sinyal mutasi');
+    }
+  };
+
   const handleLoadDemo = async () => {
     try {
       await fetch('/api/demo', { method: 'POST' });
@@ -542,6 +589,14 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
         </section>
 
         <OverallTrendChart accounts={accounts} totalTpRate={summary.totalTpRate} />
+
+        <MutationFeedSection
+          signals={mutations}
+          now={now}
+          onUpdateStatus={(id, status) => void handleUpdateMutationStatus(id, status)}
+          onClear={(mode) => void handleClearMutations(mode)}
+          onToast={showToast}
+        />
 
         <FruitInventorySection
           accounts={accounts}

@@ -116,6 +116,23 @@ async function initSchema(sql: NeonQueryFunction<false, false>): Promise<void> {
       data JSONB NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_hx_vip_unmatched_ts ON hx_vip_unmatched (received_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS hx_mutation_signals (
+      id TEXT PRIMARY KEY,
+      place_id BIGINT NOT NULL,
+      job_id TEXT NOT NULL,
+      zone INTEGER NOT NULL,
+      mutation TEXT NOT NULL,
+      fruit_name TEXT NOT NULL,
+      size_percent DOUBLE PRECISION NOT NULL DEFAULT 0,
+      worker_username TEXT NOT NULL,
+      detected_at BIGINT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      data JSONB NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_hx_mut_sig_status_exp ON hx_mutation_signals (status, expires_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_hx_mut_sig_detected ON hx_mutation_signals (detected_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_hx_mut_sig_job ON hx_mutation_signals (job_id)`,
   ];
 
   await sql.transaction(ddl.map((stmt) => sql.query(stmt)));

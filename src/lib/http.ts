@@ -1,7 +1,8 @@
 export const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, X-Worker-Secret, X-HexaHub-Key, X-HexaHub-Hwid, X-HexaHub-ClientId',
 };
 
 export function jsonResponse(payload: unknown, status = 200): Response {

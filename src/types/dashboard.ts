@@ -66,6 +66,30 @@ export type MarketAction =
   | 'cancelled'
   | 'bought';
 
+export type MutationSignalStatus = 'active' | 'claimed' | 'expired';
+
+export interface MutationPosition {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface MutationSignalRecord {
+  id: string;
+  placeId: number;
+  jobId: string;
+  zone: number;
+  zoneName: string;
+  mutation: string;
+  fruitName: string;
+  sizePercent: number;
+  position: MutationPosition;
+  workerUsername: string;
+  detectedAt: number;
+  expiresAt: number;
+  status: MutationSignalStatus;
+}
+
 export interface MarketTransactionRecord {
   id: string;
   txKey?: string;

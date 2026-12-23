@@ -6,6 +6,7 @@ import {
   isAdminPasswordConfigured,
   isValidAdminSessionValue,
 } from '@/lib/key-auth';
+import { listMutationSignals } from '@/lib/mutation-store';
 import { getSnapshot } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -19,6 +20,9 @@ export default async function HomePage() {
     return <DashboardLogin configured={isAdminPasswordConfigured()} />;
   }
 
-  const snapshot = await getSnapshot();
-  return <DashboardClient initialSnapshot={snapshot} />;
+  const [snapshot, initialMutations] = await Promise.all([
+    getSnapshot(),
+    listMutationSignals({ status: 'all', limit: 100 }).catch(() => []),
+  ]);
+  return <DashboardClient initialSnapshot={snapshot} initialMutations={initialMutations} />;
 }
