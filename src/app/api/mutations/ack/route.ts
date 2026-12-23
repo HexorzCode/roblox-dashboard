@@ -23,8 +23,12 @@ export async function POST(req: Request) {
   const auth = await authorizeMutationRequest(req, 'claim');
   if (!auth.authorized) {
     return jsonResponse(
-      { ok: false, reason: auth.reason, error: auth.error },
-      auth.status || 401
+      {
+        ok: false,
+        reason: auth.reason || 'forbidden',
+        error: auth.error || 'Forbidden: Premium / VIP key required.',
+      },
+      403
     );
   }
 
