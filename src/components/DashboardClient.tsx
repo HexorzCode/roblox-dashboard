@@ -432,15 +432,24 @@ export default function DashboardClient({
     }
   };
 
-  const handleUpdateMutationStatus = async (id: string, status: MutationSignalStatus) => {
+  const handleUpdateMutationStatuses = async (
+    ids: string[],
+    status: MutationSignalStatus
+  ) => {
+    if (ids.length === 0) return;
     try {
-      const res = await fetch(`/api/mutations/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      showToast(`Sinyal mutasi ditandai ${status.toUpperCase()}`);
+      const results = await Promise.all(
+        ids.map((id) =>
+          fetch(`/api/mutations/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status }),
+          })
+        )
+      );
+      const okCount = results.filter((r) => r.ok).length;
+      if (okCount === 0) throw new Error('Update failed');
+      showToast(`${okCount} sinyal mutasi ditandai ${status.toUpperCase()}`);
       void refreshSnapshot();
     } catch {
       showToast('Gagal memperbarui status sinyal mutasi');
@@ -593,7 +602,7 @@ export default function DashboardClient({
         <MutationFeedSection
           signals={mutations}
           now={now}
-          onUpdateStatus={(id, status) => void handleUpdateMutationStatus(id, status)}
+          onUpdateStatuses={(ids, status) => void handleUpdateMutationStatuses(ids, status)}
           onClear={(mode) => void handleClearMutations(mode)}
           onToast={showToast}
         />

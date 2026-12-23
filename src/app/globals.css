@@ -891,6 +891,40 @@ html, body {
   max-width: 340px;
 }
 
+.trade-panel .search-wrap input {
+  background: var(--surface-2);
+  border: 1px solid var(--border-hover);
+  color: var(--text);
+}
+
+.trade-panel .search-wrap input::placeholder {
+  color: var(--muted);
+}
+
+.mut-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.mut-item-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(10, 15, 28, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  font-size: 12px;
+}
+
+.mut-item-pos {
+  font-size: 11px;
+  color: var(--muted);
+}
+
 .trade-empty {
   padding: 18px;
   text-align: center;
