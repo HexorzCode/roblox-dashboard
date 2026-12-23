@@ -5,6 +5,7 @@ import {
   authorizeMutationRequest,
   clearMutationSignals,
   listMutationSignals,
+  redactMutationSignal,
   upsertMutationSignals,
 } from '@/lib/mutation-store';
 import { MAX_BODY_BYTES } from '@/lib/store';
@@ -62,7 +63,7 @@ export async function GET(req: Request) {
       ok: true,
       serverTime: Math.floor(Date.now() / 1000),
       count: signals.length,
-      signals,
+      signals: signals.map(redactMutationSignal),
     });
   } catch (err) {
     return jsonResponse(

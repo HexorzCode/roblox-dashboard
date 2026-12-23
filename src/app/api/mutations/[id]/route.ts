@@ -3,6 +3,7 @@ import { requireAdminResponse } from '@/lib/key-auth';
 import {
   authorizeMutationRequest,
   deleteMutationSignal,
+  redactMutationSignal,
   updateMutationSignalStatus,
 } from '@/lib/mutation-store';
 import type { MutationSignalStatus } from '@/types/dashboard';
@@ -49,7 +50,7 @@ export async function PATCH(
     if (!updated) {
       return jsonResponse({ ok: false, error: 'Mutation signal not found.' }, 404);
     }
-    return jsonResponse({ ok: true, signal: updated });
+    return jsonResponse({ ok: true, signal: redactMutationSignal(updated) });
   } catch (err) {
     return jsonResponse(
       { ok: false, error: err instanceof Error ? err.message : 'Failed to update signal.' },

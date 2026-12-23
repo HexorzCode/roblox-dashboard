@@ -23,7 +23,6 @@ interface ServerMutationGroup {
   jobId: string;
   placeId: number;
   items: EnrichedSignal[];
-  workers: string[];
   latestDetectedAt: number;
   maxExpiresAt: number;
   remSec: number;
@@ -67,7 +66,6 @@ export default function MutationFeedSection({
     let activeCount = 0;
     let claimedCount = 0;
     let expiredCount = 0;
-    const workers = new Set<string>();
     const activeJobs = new Set<string>();
     const allJobs = new Set<string>();
 
@@ -75,7 +73,6 @@ export default function MutationFeedSection({
       allJobs.add(sig.jobId);
       if (sig.effectiveStatus === 'active') {
         activeCount += 1;
-        workers.add(sig.workerUsername);
         activeJobs.add(sig.jobId);
       } else if (sig.effectiveStatus === 'claimed') {
         claimedCount += 1;
@@ -88,7 +85,6 @@ export default function MutationFeedSection({
       activeCount,
       claimedCount,
       expiredCount,
-      workerCount: workers.size,
       jobCount: activeJobs.size,
       allJobCount: allJobs.size,
     };
@@ -100,7 +96,7 @@ export default function MutationFeedSection({
       if (statusFilter !== 'all' && sig.effectiveStatus !== statusFilter) return false;
       if (q) {
         const hay =
-          `${sig.mutation} ${sig.fruitName} ${sig.zoneName} ${sig.jobId} ${sig.workerUsername} z${sig.zone}`.toLowerCase();
+          `${sig.mutation} ${sig.fruitName} ${sig.zoneName} ${sig.jobId} z${sig.zone}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -116,7 +112,6 @@ export default function MutationFeedSection({
           jobId: sig.jobId,
           placeId: sig.placeId,
           items: [],
-          workers: [],
           latestDetectedAt: sig.detectedAt,
           maxExpiresAt: sig.expiresAt,
           remSec: sig.remSec,
@@ -126,9 +121,6 @@ export default function MutationFeedSection({
         map.set(sig.jobId, grp);
       }
       grp.items.push(sig);
-      if (!grp.workers.includes(sig.workerUsername)) {
-        grp.workers.push(sig.workerUsername);
-      }
       if (sig.detectedAt > grp.latestDetectedAt) {
         grp.latestDetectedAt = sig.detectedAt;
       }
@@ -228,10 +220,6 @@ export default function MutationFeedSection({
           <strong className="trade-sum-val">{stats.expiredCount}</strong>
         </div>
         <div className="trade-sum-pill">
-          <span className="trade-sum-label">Worker Aktif</span>
-          <strong className="trade-sum-val">{stats.workerCount}</strong>
-        </div>
-        <div className="trade-sum-pill">
           <span className="trade-sum-label">Server Unik</span>
           <strong className="trade-sum-val">{stats.jobCount}</strong>
         </div>
@@ -274,7 +262,7 @@ export default function MutationFeedSection({
             <div className="search-wrap trade-search">
               <input
                 type="search"
-                placeholder="Cari mutasi, fruit, zona, worker, JobId..."
+                placeholder="Cari mutasi, fruit, zona, JobId..."
                 autoComplete="off"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -285,7 +273,7 @@ export default function MutationFeedSection({
           {groupedServers.length === 0 ? (
             <div className="trade-empty">
               {signals.length === 0
-                ? 'Belum ada sinyal mutasi dari Worker Script.'
+                ? 'Belum ada sinyal mutasi aktif.'
                 : 'Tidak ada server / mutasi yang cocok dengan filter.'}
             </div>
           ) : (
@@ -302,11 +290,6 @@ export default function MutationFeedSection({
                         <span className="badge badge-storage">
                           {group.items.length} mutasi
                         </span>
-                        {group.workers.map((wName) => (
-                          <span key={wName} className="trade-chip">
-                            {wName}
-                          </span>
-                        ))}
                         <span className="trade-chip">
                           {formatClock(group.latestDetectedAt * 1000)} (
                           {formatAgo(Math.max(0, now - group.latestDetectedAt * 1000))})

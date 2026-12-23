@@ -127,6 +127,10 @@ function withEffectiveStatus(rec: MutationSignalRecord, nowSec: number): Mutatio
   return rec;
 }
 
+export function redactMutationSignal(rec: MutationSignalRecord): MutationSignalRecord {
+  return { ...rec, workerUsername: '' };
+}
+
 export function normalizeMutationSignalInput(
   raw: unknown,
   nowSec: number = Math.floor(Date.now() / 1000)
