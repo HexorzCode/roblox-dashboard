@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isRedisConfigured, redisCommand } from './redis';
+import { ensurePg, isPostgresConfigured, parseJsonRow } from './postgres';
+import { isRedisConfigured, redisCommand, redisPipeline } from './redis';
 import { createLicenseKey, safeEqual } from './key-store';
 
 export type VipPlanId = '3d' | '7d' | '30d';
@@ -170,6 +171,18 @@ async function writeLocalVipDb(db: LocalVipDb): Promise<void> {
 export async function getVipOrder(orderCode: string): Promise<VipOrderRecord | null> {
   const code = normalizeOrderCode(orderCode);
   if (!code) return null;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'SELECT data FROM hx_vip_orders WHERE order_code = $1 LIMIT 1',
+      [code]
+    )) as Array<{ data: unknown }>;
+    const rec = rows.length > 0 ? parseJsonRow<VipOrderRecord>(rows[0].data) : null;
+    if (rec && rec.status === 'pending' && Date.now() > rec.expiresAt) {
+      rec.status = 'expired';
+    }
+    return rec;
+  }
   if (isRedisConfigured()) {
     const raw = await redisCommand<string | null>(['GET', `${REDIS_ORDER_PREFIX}${code}`]);
     if (!raw) return null;
@@ -192,10 +205,41 @@ export async function getVipOrder(orderCode: string): Promise<VipOrderRecord | n
 }
 
 async function saveVipOrder(order: VipOrderRecord): Promise<void> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_vip_orders (
+         order_code, status, amount_idr, expires_at, issued_key,
+         delivered_at, created_at, paid_at, data
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+       ON CONFLICT (order_code) DO UPDATE SET
+         status = EXCLUDED.status,
+         amount_idr = EXCLUDED.amount_idr,
+         expires_at = EXCLUDED.expires_at,
+         issued_key = EXCLUDED.issued_key,
+         delivered_at = EXCLUDED.delivered_at,
+         paid_at = EXCLUDED.paid_at,
+         data = EXCLUDED.data`,
+      [
+        order.orderCode,
+        order.status,
+        order.amountIdr,
+        order.expiresAt,
+        order.issuedKey,
+        order.deliveredAt ?? null,
+        order.createdAt,
+        order.paidAt,
+        JSON.stringify(order),
+      ]
+    );
+    return;
+  }
   if (isRedisConfigured()) {
     const ttlSec = 60 * 60 * 24 * 30; // keep history 30 days
-    await redisCommand(['SET', `${REDIS_ORDER_PREFIX}${order.orderCode}`, JSON.stringify(order), 'EX', ttlSec]);
-    await redisCommand(['SADD', REDIS_ORDERS_SET, order.orderCode]);
+    await redisPipeline([
+      ['SET', `${REDIS_ORDER_PREFIX}${order.orderCode}`, JSON.stringify(order), 'EX', ttlSec],
+      ['SADD', REDIS_ORDERS_SET, order.orderCode],
+    ]);
     return;
   }
   const db = await readLocalVipDb();
@@ -206,6 +250,16 @@ async function saveVipOrder(order: VipOrderRecord): Promise<void> {
 export async function findPendingOrderByAmount(amountIdr: number): Promise<VipOrderRecord | null> {
   const target = Math.round(Number(amountIdr) || 0);
   if (target <= 0) return null;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `SELECT data FROM hx_vip_orders
+       WHERE status = 'pending' AND amount_idr = $1 AND expires_at > $2
+       ORDER BY created_at DESC LIMIT 1`,
+      [target, Date.now()]
+    )) as Array<{ data: unknown }>;
+    return rows.length > 0 ? parseJsonRow<VipOrderRecord>(rows[0].data) : null;
+  }
   if (isRedisConfigured()) {
     const code = await redisCommand<string | null>(['GET', `${REDIS_AMOUNT_PREFIX}${target}`]);
     if (!code) return null;
@@ -290,9 +344,27 @@ export async function recordUnmatchedWebhook(entry: Omit<UnmatchedWebhookRecord,
     receivedAt: Date.now(),
     ...entry,
   };
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.transaction([
+      sql.query(
+        `INSERT INTO hx_vip_unmatched (id, received_at, data)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (id) DO NOTHING`,
+        [rec.id, rec.receivedAt, JSON.stringify(rec)]
+      ),
+      sql.query(
+        `DELETE FROM hx_vip_unmatched
+         WHERE id NOT IN (SELECT id FROM hx_vip_unmatched ORDER BY received_at DESC LIMIT 50)`
+      ),
+    ]);
+    return;
+  }
   if (isRedisConfigured()) {
-    await redisCommand(['LPUSH', REDIS_UNMATCHED_KEY, JSON.stringify(rec)]);
-    await redisCommand(['LTRIM', REDIS_UNMATCHED_KEY, 0, 49]);
+    await redisPipeline([
+      ['LPUSH', REDIS_UNMATCHED_KEY, JSON.stringify(rec)],
+      ['LTRIM', REDIS_UNMATCHED_KEY, 0, 49],
+    ]);
     return;
   }
   const db = await readLocalVipDb();
@@ -338,23 +410,58 @@ export async function fulfillVipOrder(opts: {
 
   await saveVipOrder(order);
   if (isRedisConfigured()) {
-    await redisCommand(['SADD', REDIS_UNDELIVERED_SET, order.orderCode]);
-    await redisCommand(['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`]);
+    await redisPipeline([
+      ['SADD', REDIS_UNDELIVERED_SET, order.orderCode],
+      ['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`],
+    ]);
   }
   return { ok: true, reason: 'fulfilled', order };
 }
 
 export async function listUndeliveredPaidOrders(): Promise<VipOrderRecord[]> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `SELECT data FROM hx_vip_orders
+       WHERE status = 'paid' AND issued_key IS NOT NULL AND delivered_at IS NULL
+       ORDER BY paid_at ASC NULLS LAST LIMIT 25`
+    )) as Array<{ data: unknown }>;
+    const results: VipOrderRecord[] = [];
+    for (const row of rows) {
+      const parsed = parseJsonRow<VipOrderRecord>(row.data);
+      if (parsed && parsed.status === 'paid' && parsed.issuedKey && !parsed.deliveredAt) {
+        results.push(parsed);
+      }
+    }
+    return results;
+  }
   if (isRedisConfigured()) {
     const codes = (await redisCommand<string[]>(['SMEMBERS', REDIS_UNDELIVERED_SET])) || [];
+    if (codes.length === 0) return [];
+    const slice = codes.slice(0, 25);
+    const raws = await redisPipeline<string | null>(
+      slice.map((c) => ['GET', `${REDIS_ORDER_PREFIX}${normalizeOrderCode(c)}`])
+    );
     const results: VipOrderRecord[] = [];
-    for (const code of codes.slice(0, 25)) {
-      const order = await getVipOrder(code);
+    const staleCodes: string[] = [];
+    for (let i = 0; i < slice.length; i++) {
+      const raw = raws[i];
+      let order: VipOrderRecord | null = null;
+      if (raw) {
+        try {
+          order = JSON.parse(raw) as VipOrderRecord;
+        } catch {
+          order = null;
+        }
+      }
       if (!order || order.status !== 'paid' || !order.issuedKey || order.deliveredAt) {
-        await redisCommand(['SREM', REDIS_UNDELIVERED_SET, code]);
+        staleCodes.push(slice[i]);
         continue;
       }
       results.push(order);
+    }
+    if (staleCodes.length > 0) {
+      await redisCommand(['SREM', REDIS_UNDELIVERED_SET, ...staleCodes]);
     }
     return results;
   }

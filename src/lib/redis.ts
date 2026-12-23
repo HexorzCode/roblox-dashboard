@@ -1,3 +1,5 @@
+import { isPostgresConfigured, type StorageMode } from '@/lib/postgres';
+
 interface RedisConfig {
   url: string;
   token: string;
@@ -23,11 +25,13 @@ function getRedisConfig(): RedisConfig | null {
 }
 
 export function isRedisConfigured(): boolean {
-  return getRedisConfig() !== null;
+  return !isPostgresConfigured() && getRedisConfig() !== null;
 }
 
-export function getStorageMode(): 'redis' | 'local' {
-  return isRedisConfigured() ? 'redis' : 'local';
+export function getStorageMode(): StorageMode {
+  if (isPostgresConfigured()) return 'postgres';
+  if (getRedisConfig() !== null) return 'redis';
+  return 'local';
 }
 
 export async function redisCommand<T = unknown>(cmd: RedisArg[]): Promise<T> {

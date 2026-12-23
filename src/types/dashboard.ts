@@ -1,3 +1,5 @@
+import type { StorageMode } from '@/lib/postgres';
+
 export interface StatEntry {
   current: number | string;
   delta: number;
@@ -124,7 +126,7 @@ export interface DashboardSnapshot {
   accounts: AccountRecord[];
   trades: TradeRecord[];
   marketTransactions: MarketTransactionRecord[];
-  storageMode?: 'redis' | 'local';
+  storageMode?: StorageMode;
 }
 
 export interface AccountStatus {
@@ -144,7 +146,7 @@ export interface ServerInfo {
   publicUrl: string;
   reportPublicUrl: string;
   isCloud: boolean;
-  storageMode: 'redis' | 'local';
+  storageMode: StorageMode;
   lanIps: string[];
   lanUrls: string[];
   reportLanUrls: string[];

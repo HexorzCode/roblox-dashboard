@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isRedisConfigured, redisCommand, redisPipeline } from './redis';
+import { ensurePg, isPostgresConfigured, parseJsonRow } from './postgres';
+import { getStorageMode, isRedisConfigured, redisCommand, redisPipeline } from './redis';
 import type {
   KeyChallengeRecord,
   KeyConfigStatus,
@@ -26,7 +27,8 @@ const REDIS_LAST_POSTBACK_KEY = 'hxkey:last_postback';
 const LOCAL_FILE_PATH = path.join(process.cwd(), 'keys-data.json');
 const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 min
 const MIN_CLAIM_ELAPSED_MS_NO_POSTBACK = 10 * 1000;
-const ACTIVE_USER_WINDOW_MS = 2 * 60 * 1000; // 2 min (watchdog pings every 45s)
+const ACTIVE_USER_WINDOW_MS = 3 * 60 * 1000; // 3 min (heartbeat persists every ~90s)
+const HEARTBEAT_PERSIST_INTERVAL_MS = 90 * 1000;
 const MAX_STORED_USERS_PER_KEY = 50;
 
 interface LocalKeyDb {
@@ -79,7 +81,7 @@ export function resolvePublicSiteUrl(req?: Request): string {
 
 export function getKeyConfigStatus(req?: Request): KeyConfigStatus {
   return {
-    storageMode: isRedisConfigured() ? 'redis' : 'local',
+    storageMode: getStorageMode(),
     adminPasswordSet: Boolean((process.env.KEY_ADMIN_PASSWORD || '').trim()),
     sessionSecretSet: (process.env.KEY_SESSION_SECRET || '').trim().length >= 16,
     defaultTtlHours: getDefaultTtlHours(),
@@ -293,11 +295,47 @@ function toPublicView(rec: LicenseKeyRecord, now = Date.now()): PublicKeyView {
 
 const localRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
+export function checkMemoryRateLimit(
+  bucket: string,
+  limit: number,
+  windowSec: number
+): boolean {
+  const now = Date.now();
+  if (localRateBuckets.size > 5000) {
+    for (const [k, v] of localRateBuckets.entries()) {
+      if (now >= v.resetAt) localRateBuckets.delete(k);
+    }
+  }
+  const cur = localRateBuckets.get(bucket);
+  if (!cur || now >= cur.resetAt) {
+    localRateBuckets.set(bucket, { count: 1, resetAt: now + windowSec * 1000 });
+    return true;
+  }
+  cur.count += 1;
+  return cur.count <= limit;
+}
+
 export async function checkRateLimit(
   bucket: string,
   limit: number,
   windowSec: number
 ): Promise<boolean> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const now = Date.now();
+    const resetAt = now + windowSec * 1000;
+    const rows = (await sql.query(
+      `INSERT INTO hx_rate_limits (bucket, count, reset_at)
+       VALUES ($1, 1, $2)
+       ON CONFLICT (bucket) DO UPDATE
+       SET count = CASE WHEN hx_rate_limits.reset_at <= $3 THEN 1 ELSE hx_rate_limits.count + 1 END,
+           reset_at = CASE WHEN hx_rate_limits.reset_at <= $3 THEN $2 ELSE hx_rate_limits.reset_at END
+       RETURNING count`,
+      [bucket, resetAt, now]
+    )) as Array<{ count: number }>;
+    return Number(rows[0]?.count || 0) <= limit;
+  }
+
   if (isRedisConfigured()) {
     const k = `${REDIS_RL_PREFIX}${bucket}`;
     const countRaw = await redisCommand<number>(['INCR', k]);
@@ -308,14 +346,7 @@ export async function checkRateLimit(
     return count <= limit;
   }
 
-  const now = Date.now();
-  const cur = localRateBuckets.get(bucket);
-  if (!cur || now >= cur.resetAt) {
-    localRateBuckets.set(bucket, { count: 1, resetAt: now + windowSec * 1000 });
-    return true;
-  }
-  cur.count += 1;
-  return cur.count <= limit;
+  return checkMemoryRateLimit(bucket, limit, windowSec);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,6 +354,16 @@ export async function checkRateLimit(
 // ---------------------------------------------------------------------------
 
 async function incrStat(field: 'totalClaims' | 'totalVerifications' | 'totalPostbacks'): Promise<void> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_meta (k, val) VALUES ($1, '1')
+       ON CONFLICT (k) DO UPDATE
+       SET val = ((CASE WHEN hx_meta.val ~ '^[0-9]+$' THEN hx_meta.val::bigint ELSE 0 END) + 1)::text`,
+      [`stat:${field}`]
+    );
+    return;
+  }
   if (isRedisConfigured()) {
     await redisCommand(['HINCRBY', REDIS_STATS_KEY, field, 1]);
     return;
@@ -337,6 +378,21 @@ async function getRawStats(): Promise<{
   totalVerifications: number;
   totalPostbacks: number;
 }> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `SELECT k, val FROM hx_meta WHERE k = ANY($1::text[])`,
+      [['stat:totalClaims', 'stat:totalVerifications', 'stat:totalPostbacks']]
+    )) as Array<{ k: string; val: string }>;
+    const out = { totalClaims: 0, totalVerifications: 0, totalPostbacks: 0 };
+    for (const row of rows) {
+      const n = Number(row.val || 0);
+      if (row.k === 'stat:totalClaims') out.totalClaims = n;
+      if (row.k === 'stat:totalVerifications') out.totalVerifications = n;
+      if (row.k === 'stat:totalPostbacks') out.totalPostbacks = n;
+    }
+    return out;
+  }
   if (isRedisConfigured()) {
     const raw = await redisCommand<unknown>(['HGETALL', REDIS_STATS_KEY]);
     const out = { totalClaims: 0, totalVerifications: 0, totalPostbacks: 0 };
@@ -483,6 +539,12 @@ function pickBestActiveRecord(
   return matched[0] ?? null;
 }
 
+const negativeHwidCache = new Map<string, number>();
+
+function getPgHwidGlobal(rec: LicenseKeyRecord): string | null {
+  return rec.hwidHashGlobal && rec.hwidSource !== 'uid_fallback' ? rec.hwidHashGlobal : null;
+}
+
 async function findActiveKeyByHwid(
   cleanHwid: string,
   cleanClientId: string,
@@ -491,6 +553,50 @@ async function findActiveKeyByHwid(
   const realHwid = isRealDeviceId(cleanHwid) ? cleanHwid : '';
   const realClientId = isRealDeviceId(cleanClientId) ? cleanClientId : '';
   if (!realHwid && !realClientId) return null;
+
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const globalHashes: string[] = [];
+    const cidHashes: string[] = [];
+    if (realHwid) {
+      globalHashes.push(sha256Hex(`device:${realHwid.toLowerCase()}`));
+      cidHashes.push(sha256Hex(`cid:${realHwid.toLowerCase()}`));
+    }
+    if (realClientId) {
+      cidHashes.push(sha256Hex(`cid:${realClientId.toLowerCase()}`));
+      globalHashes.push(sha256Hex(`device:${realClientId.toLowerCase()}`));
+    }
+    const rows = (await sql.query(
+      `SELECT data FROM hx_keys
+       WHERE bind_hwid = TRUE
+         AND revoked = FALSE
+         AND (expires_at IS NULL OR expires_at > $1)
+         AND (hwid_hash_global = ANY($2::text[]) OR client_id_hash = ANY($3::text[]))`,
+      [now, globalHashes, cidHashes]
+    )) as Array<{ data: unknown }>;
+    const fastCands: LicenseKeyRecord[] = [];
+    for (const r of rows) {
+      const parsed = parseJsonRow<LicenseKeyRecord>(r.data);
+      if (parsed) fastCands.push(parsed);
+    }
+    const bestFast = pickBestActiveRecord(fastCands, realHwid, realClientId, now);
+    if (bestFast) return bestFast;
+
+    const legacyRows = (await sql.query(
+      `SELECT data FROM hx_keys
+       WHERE bind_hwid = TRUE
+         AND revoked = FALSE
+         AND hwid_hash_global IS NULL
+         AND (expires_at IS NULL OR expires_at > $1)`,
+      [now]
+    )) as Array<{ data: unknown }>;
+    const legacyCands: LicenseKeyRecord[] = [];
+    for (const r of legacyRows) {
+      const parsed = parseJsonRow<LicenseKeyRecord>(r.data);
+      if (parsed) legacyCands.push(parsed);
+    }
+    return pickBestActiveRecord(legacyCands, realHwid, realClientId, now);
+  }
 
   if (isRedisConfigured()) {
     const idxKeys: string[] = [];
@@ -526,9 +632,18 @@ async function findActiveKeyByHwid(
       }
     }
 
+    const negKey = `${realHwid.toLowerCase()}|${realClientId.toLowerCase()}`;
+    const negUntil = negativeHwidCache.get(negKey);
+    if (negUntil && now < negUntil) {
+      return null;
+    }
+
     // Fallback scan for pre-existing keys or devices whose indexed key expired/revoked
     const members = (await redisCommand<string[]>(['SMEMBERS', REDIS_KEYS_SET])) || [];
-    if (members.length === 0) return null;
+    if (members.length === 0) {
+      negativeHwidCache.set(negKey, now + 30_000);
+      return null;
+    }
     const allRaws = await redisPipeline<string | null>(
       members.map((k) => ['GET', `${REDIS_KEY_PREFIX}${k}`])
     );
@@ -544,6 +659,8 @@ async function findActiveKeyByHwid(
     const best = pickBestActiveRecord(allRecords, realHwid, realClientId, now);
     if (best) {
       await indexKeyHwids(best);
+    } else {
+      negativeHwidCache.set(negKey, now + 30_000);
     }
     return best;
   }
@@ -552,14 +669,53 @@ async function findActiveKeyByHwid(
   return pickBestActiveRecord(Object.values(db.keys), realHwid, realClientId, now);
 }
 
-export async function saveKeyRecord(rec: LicenseKeyRecord): Promise<void> {
+export async function saveKeyRecord(
+  rec: LicenseKeyRecord,
+  opts?: { skipIndex?: boolean; skipSetAdd?: boolean }
+): Promise<void> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_keys (
+         key_code, created_at, expires_at, revoked, bind_hwid,
+         hwid_hash_global, client_id_hash, data
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       ON CONFLICT (key_code) DO UPDATE SET
+         expires_at = EXCLUDED.expires_at,
+         revoked = EXCLUDED.revoked,
+         bind_hwid = EXCLUDED.bind_hwid,
+         hwid_hash_global = EXCLUDED.hwid_hash_global,
+         client_id_hash = EXCLUDED.client_id_hash,
+         data = EXCLUDED.data`,
+      [
+        rec.key,
+        rec.createdAt,
+        rec.expiresAt,
+        Boolean(rec.revoked),
+        Boolean(rec.bindHwid),
+        getPgHwidGlobal(rec),
+        rec.clientIdHash || null,
+        JSON.stringify(rec),
+      ]
+    );
+    return;
+  }
   if (isRedisConfigured()) {
+    if (!opts?.skipIndex) {
+      negativeHwidCache.clear();
+    }
     const rk = `${REDIS_KEY_PREFIX}${rec.key}`;
-    await redisPipeline([
-      ['SET', rk, JSON.stringify(rec)],
-      ['SADD', REDIS_KEYS_SET, rec.key],
-    ]);
-    await indexKeyHwids(rec);
+    if (opts?.skipSetAdd) {
+      await redisCommand(['SET', rk, JSON.stringify(rec)]);
+    } else {
+      await redisPipeline([
+        ['SET', rk, JSON.stringify(rec)],
+        ['SADD', REDIS_KEYS_SET, rec.key],
+      ]);
+    }
+    if (!opts?.skipIndex) {
+      await indexKeyHwids(rec);
+    }
     return;
   }
   const db = await readLocalDb();
@@ -570,6 +726,14 @@ export async function saveKeyRecord(rec: LicenseKeyRecord): Promise<void> {
 export async function getKeyRecord(keyRaw: string): Promise<LicenseKeyRecord | null> {
   const key = normalizeKey(keyRaw);
   if (!key) return null;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'SELECT data FROM hx_keys WHERE key_code = $1 LIMIT 1',
+      [key]
+    )) as Array<{ data: unknown }>;
+    return rows.length > 0 ? parseJsonRow<LicenseKeyRecord>(rows[0].data) : null;
+  }
   if (isRedisConfigured()) {
     const raw = await redisCommand<string | null>(['GET', `${REDIS_KEY_PREFIX}${key}`]);
     if (!raw) return null;
@@ -586,6 +750,14 @@ export async function getKeyRecord(keyRaw: string): Promise<LicenseKeyRecord | n
 export async function deleteKeyRecord(keyRaw: string): Promise<boolean> {
   const key = normalizeKey(keyRaw);
   if (!key) return false;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'DELETE FROM hx_keys WHERE key_code = $1 RETURNING key_code',
+      [key]
+    )) as Array<{ key_code: string }>;
+    return rows.length > 0;
+  }
   if (isRedisConfigured()) {
     const existing = await getKeyRecord(key);
     if (existing) {
@@ -641,7 +813,16 @@ export async function createLicenseKey(opts: {
 export async function listAllKeysAndStats(): Promise<{ keys: PublicKeyView[]; stats: KeyStats }> {
   const now = Date.now();
   let records: LicenseKeyRecord[] = [];
-  if (isRedisConfigured()) {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'SELECT data FROM hx_keys ORDER BY created_at DESC'
+    )) as Array<{ data: unknown }>;
+    for (const row of rows) {
+      const parsed = parseJsonRow<LicenseKeyRecord>(row.data);
+      if (parsed) records.push(parsed);
+    }
+  } else if (isRedisConfigured()) {
     const members = (await redisCommand<string[]>(['SMEMBERS', REDIS_KEYS_SET])) || [];
     if (members.length > 0) {
       const raws = await redisPipeline<string | null>(
@@ -725,7 +906,18 @@ export async function createChallenge(
     mode,
   };
 
-  if (isRedisConfigured()) {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.transaction([
+      sql.query('DELETE FROM hx_challenges WHERE expires_at < $1', [now - 60_000]),
+      sql.query(
+        `INSERT INTO hx_challenges (sid, expires_at, data)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (sid) DO UPDATE SET expires_at = EXCLUDED.expires_at, data = EXCLUDED.data`,
+        [sid, rec.expiresAt, JSON.stringify(rec)]
+      ),
+    ]);
+  } else if (isRedisConfigured()) {
     await redisCommand([
       'SET',
       `${REDIS_SID_PREFIX}${sid}`,
@@ -744,6 +936,14 @@ export async function createChallenge(
 export async function getChallenge(sid: string): Promise<KeyChallengeRecord | null> {
   const clean = sid.trim();
   if (!/^[a-f0-9]{16,64}$/i.test(clean)) return null;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'SELECT data FROM hx_challenges WHERE sid = $1 LIMIT 1',
+      [clean]
+    )) as Array<{ data: unknown }>;
+    return rows.length > 0 ? parseJsonRow<KeyChallengeRecord>(rows[0].data) : null;
+  }
   if (isRedisConfigured()) {
     const raw = await redisCommand<string | null>(['GET', `${REDIS_SID_PREFIX}${clean}`]);
     if (!raw) return null;
@@ -758,6 +958,16 @@ export async function getChallenge(sid: string): Promise<KeyChallengeRecord | nu
 }
 
 async function saveChallenge(rec: KeyChallengeRecord): Promise<void> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_challenges (sid, expires_at, data)
+       VALUES ($1, $2, $3::jsonb)
+       ON CONFLICT (sid) DO UPDATE SET expires_at = EXCLUDED.expires_at, data = EXCLUDED.data`,
+      [rec.sid, rec.expiresAt, JSON.stringify(rec)]
+    );
+    return;
+  }
   const remainingSec = Math.max(60, Math.ceil((rec.expiresAt - Date.now()) / 1000) + 60);
   if (isRedisConfigured()) {
     await redisCommand(['SET', `${REDIS_SID_PREFIX}${rec.sid}`, JSON.stringify(rec), 'EX', remainingSec]);
@@ -772,6 +982,15 @@ let localLastPostbackDebug: string | null = null;
 
 export async function recordPostbackDebug(summary: string): Promise<void> {
   const clean = summary.slice(0, 240);
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_meta (k, val) VALUES ('last_postback', $1)
+       ON CONFLICT (k) DO UPDATE SET val = EXCLUDED.val`,
+      [clean]
+    ).catch(() => undefined);
+    return;
+  }
   if (isRedisConfigured()) {
     await redisCommand(['SET', REDIS_LAST_POSTBACK_KEY, clean, 'EX', 86400]).catch(() => undefined);
     return;
@@ -780,6 +999,13 @@ export async function recordPostbackDebug(summary: string): Promise<void> {
 }
 
 export async function getPostbackDebug(): Promise<string | null> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql
+      .query(`SELECT val FROM hx_meta WHERE k = 'last_postback' LIMIT 1`)
+      .catch(() => [])) as Array<{ val: string }>;
+    return rows[0]?.val || null;
+  }
   if (isRedisConfigured()) {
     const val = await redisCommand<string | null>(['GET', REDIS_LAST_POSTBACK_KEY]).catch(() => null);
     return val || null;
@@ -947,6 +1173,8 @@ export async function verifyLicenseKey(opts: {
   const clientIdAsGlobalHash = cleanClientId ? sha256Hex(`device:${cleanClientId.toLowerCase()}`) : null;
   const hwidHashPrefix = normHash ? normHash.slice(0, 12) : null;
   const cleanUsername = (opts.username || '').trim().slice(0, 40);
+  let indexChanged = false;
+  let forcePersist = !opts.heartbeat || Boolean(opts.offline);
 
   if (rec.bindHwid) {
     if (!primaryId || !normHash || !legacyHash || !globalHash) {
@@ -965,6 +1193,8 @@ export async function verifyLicenseKey(opts: {
       rec.hwidDisplay = primaryId;
       rec.hwidSource = hwidSource;
       rec.hwidBoundAt = now;
+      indexChanged = true;
+      forcePersist = true;
     } else {
       const exactLegacyMatch = safeEqual(rec.hwidHash, legacyHash);
       const exactNormMatch = safeEqual(rec.hwidHash, normHash);
@@ -990,7 +1220,7 @@ export async function verifyLicenseKey(opts: {
             hwidHashPrefix: normHash.slice(0, 12),
             at: now,
           };
-          await saveKeyRecord(rec);
+          await saveKeyRecord(rec, { skipIndex: true, skipSetAdd: true });
         }
         return {
           valid: false,
@@ -1005,18 +1235,35 @@ export async function verifyLicenseKey(opts: {
         rec.hwidHashGlobal = globalHash;
         rec.hwidDisplay = primaryId;
         rec.hwidSource = hwidSource;
+        indexChanged = true;
+        forcePersist = true;
       }
 
       // Backfill metadata for keys bound before dual-signal HWID tracking existed
-      if (!rec.hwidHashGlobal) rec.hwidHashGlobal = globalHash;
-      if (!rec.clientIdHash && incomingClientIdHash) rec.clientIdHash = incomingClientIdHash;
+      if (!rec.hwidHashGlobal) {
+        rec.hwidHashGlobal = globalHash;
+        indexChanged = true;
+        forcePersist = true;
+      }
+      if (!rec.clientIdHash && incomingClientIdHash) {
+        rec.clientIdHash = incomingClientIdHash;
+        indexChanged = true;
+        forcePersist = true;
+      }
       if (!rec.hwidDisplay) {
         rec.hwidDisplay = primaryId;
         rec.hwidSource = hwidSource;
+        forcePersist = true;
       }
-      if (!rec.hwidBoundAt) rec.hwidBoundAt = rec.lastUsedAt || now;
+      if (!rec.hwidBoundAt) {
+        rec.hwidBoundAt = rec.lastUsedAt || now;
+        forcePersist = true;
+      }
     }
   } else if (primaryId && !opts.offline) {
+    if (rec.hwidDisplay !== primaryId || rec.hwidHashGlobal !== globalHash) {
+      forcePersist = true;
+    }
     rec.hwidDisplay = primaryId;
     rec.hwidSource = hwidSource;
     rec.hwidHashGlobal = globalHash;
@@ -1044,20 +1291,25 @@ export async function verifyLicenseKey(opts: {
     }
   }
 
+  let shouldPersistHeartbeat = forcePersist;
   if (cleanUsername) {
     const userKey = cleanUsername.toLowerCase();
     const prevUser: KeyUserUsage | undefined = rec.users[userKey];
     if (opts.offline) {
       if (prevUser) {
         prevUser.offline = true;
+        shouldPersistHeartbeat = true;
       }
     } else if (prevUser) {
       const prevSeen = prevUser.lastSeenAt || prevUser.firstSeenAt || now;
+      const deltaMs = now - prevSeen;
+      if (prevUser.offline || deltaMs >= HEARTBEAT_PERSIST_INTERVAL_MS) {
+        shouldPersistHeartbeat = true;
+      }
       const basePlayed =
         typeof prevUser.playedMs === 'number' && Number.isFinite(prevUser.playedMs)
           ? prevUser.playedMs
           : Math.max(0, prevSeen - (prevUser.firstSeenAt || prevSeen));
-      const deltaMs = now - prevSeen;
       if (!prevUser.offline && deltaMs > 0 && deltaMs <= ACTIVE_USER_WINDOW_MS * 2.5) {
         prevUser.playedMs = basePlayed + deltaMs;
       } else {
@@ -1076,6 +1328,7 @@ export async function verifyLicenseKey(opts: {
         prevUser.useCount = (prevUser.useCount || 0) + 1;
       }
     } else {
+      shouldPersistHeartbeat = true;
       rec.users[userKey] = {
         username: cleanUsername,
         userId: validUserId,
@@ -1101,6 +1354,8 @@ export async function verifyLicenseKey(opts: {
     if (!opts.offline) {
       rec.lastUsername = cleanUsername;
     }
+  } else if (!opts.offline && (!rec.lastUsedAt || now - rec.lastUsedAt >= HEARTBEAT_PERSIST_INTERVAL_MS)) {
+    shouldPersistHeartbeat = true;
   }
 
   if (!opts.offline) {
@@ -1108,9 +1363,15 @@ export async function verifyLicenseKey(opts: {
     if (!opts.heartbeat) {
       rec.useCount = (rec.useCount || 0) + 1;
       await incrStat('totalVerifications');
+      shouldPersistHeartbeat = true;
     }
   }
-  await saveKeyRecord(rec);
+  if (shouldPersistHeartbeat) {
+    await saveKeyRecord(rec, {
+      skipIndex: !indexChanged,
+      skipSetAdd: Boolean(opts.heartbeat && !indexChanged),
+    });
+  }
 
   return {
     valid: true,

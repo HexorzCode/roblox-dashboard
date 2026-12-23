@@ -340,7 +340,14 @@ export default function KeyAdminClient() {
           <div>
             <h1 className="kx-title">HexaHub V2 Key Admin</h1>
             <p className="kx-subtitle">
-              Storage: <strong>{config?.storageMode === 'redis' ? 'Upstash Redis' : 'Local JSON'}</strong>
+              Storage:{' '}
+              <strong>
+                {config?.storageMode === 'postgres'
+                  ? 'Neon Postgres'
+                  : config?.storageMode === 'redis'
+                    ? 'Upstash Redis'
+                    : 'Local JSON'}
+              </strong>
               {' • '}Default TTL: <strong>{config?.defaultTtlHours ?? 12}h</strong>
             </p>
           </div>
@@ -483,9 +490,19 @@ export default function KeyAdminClient() {
           <h2 className="kx-section-title">LootLabs & Environment Status</h2>
           <div className="kx-env-list">
             <div className="kx-env-item">
-              <span>Upstash Redis</span>
-              <span className={config?.storageMode === 'redis' ? 'kx-pill-ok' : 'kx-pill-warn'}>
-                {config?.storageMode === 'redis' ? 'Connected' : 'Local Fallback'}
+              <span>Cloud Database</span>
+              <span
+                className={
+                  config?.storageMode === 'postgres' || config?.storageMode === 'redis'
+                    ? 'kx-pill-ok'
+                    : 'kx-pill-warn'
+                }
+              >
+                {config?.storageMode === 'postgres'
+                  ? 'Neon Postgres'
+                  : config?.storageMode === 'redis'
+                    ? 'Upstash Redis'
+                    : 'Local Fallback'}
               </span>
             </div>
             <div className="kx-env-item">

@@ -16,6 +16,7 @@ import {
   getAccountStatus,
   getStatNum,
 } from '@/lib/format';
+import type { StorageMode } from '@/lib/postgres';
 import type {
   AccountRecord,
   AccountStatus,
@@ -28,7 +29,7 @@ import type {
 
 const TIMEOUT_STORAGE_KEY = 'afk_offline_timeout_sec';
 const HIDE_USERNAMES_STORAGE_KEY = 'afk_hide_usernames';
-const CLOUD_POLL_INTERVAL_MS = 4000;
+const CLOUD_POLL_INTERVAL_MS = 8000;
 
 interface DashboardClientProps {
   initialSnapshot: DashboardSnapshot;
@@ -66,8 +67,12 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
   const [marketTransactions, setMarketTransactions] = useState<MarketTransactionRecord[]>(
     initialSnapshot.marketTransactions || []
   );
-  const [storageMode, setStorageMode] = useState<'redis' | 'local'>(
-    initialSnapshot.storageMode === 'redis' ? 'redis' : 'local'
+  const [storageMode, setStorageMode] = useState<StorageMode>(
+    initialSnapshot.storageMode === 'postgres'
+      ? 'postgres'
+      : initialSnapshot.storageMode === 'redis'
+        ? 'redis'
+        : 'local'
   );
   const [now, setNow] = useState<number>(initialSnapshot.serverTime);
   const [offlineTimeoutSec, setOfflineTimeoutSec] = useState<number>(30);
@@ -123,7 +128,11 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
     if (Array.isArray(data.marketTransactions)) {
       setMarketTransactions(data.marketTransactions);
     }
-    if (data.storageMode === 'redis' || data.storageMode === 'local') {
+    if (
+      data.storageMode === 'postgres' ||
+      data.storageMode === 'redis' ||
+      data.storageMode === 'local'
+    ) {
       setStorageMode(data.storageMode);
     }
     setNow(Date.now() + serverOffsetRef.current);
@@ -140,7 +149,7 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
       const data = (await res.json()) as DashboardSnapshot;
       applySnapshot(data);
       setConnState('live');
-      setConnText(data.storageMode === 'redis' ? 'Live (Cloud)' : 'Live (Polling)');
+      setConnText(data.storageMode === 'local' ? 'Live (Polling)' : 'Live (Cloud)');
     } catch {
       setConnState('error');
       setConnText('Menyambung ulang...');
@@ -156,7 +165,8 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
       setNow(Date.now() + serverOffsetRef.current);
     }, 1000);
 
-    const usePolling = initialSnapshot.storageMode === 'redis';
+    const usePolling =
+      initialSnapshot.storageMode === 'postgres' || initialSnapshot.storageMode === 'redis';
     let es: EventSource | null = null;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -430,9 +440,11 @@ export default function DashboardClient({ initialSnapshot }: DashboardClientProp
             <div>
               <h1>Roblox AFK Monitor</h1>
               <p className="subtitle">
-                {storageMode === 'redis'
-                  ? 'Pemantauan akun headless real-time (Cloud / Upstash Redis)'
-                  : 'Pemantauan akun headless real-time di jaringan lokal'}
+                {storageMode === 'postgres'
+                  ? 'Pemantauan akun headless real-time (Cloud / Neon Postgres)'
+                  : storageMode === 'redis'
+                    ? 'Pemantauan akun headless real-time (Cloud / Upstash Redis)'
+                    : 'Pemantauan akun headless real-time di jaringan lokal'}
               </p>
             </div>
             <span id="conn-badge" className={`conn-badge ${connState}`}>

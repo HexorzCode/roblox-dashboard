@@ -1,3 +1,5 @@
+import type { StorageMode } from './postgres';
+
 export type KeyKind = 'free' | 'vip';
 
 export interface KeyUserUsage {
@@ -84,7 +86,7 @@ export interface KeyStats {
 }
 
 export interface KeyConfigStatus {
-  storageMode: 'redis' | 'local';
+  storageMode: StorageMode;
   adminPasswordSet: boolean;
   sessionSecretSet: boolean;
   defaultTtlHours: number;

@@ -1,6 +1,6 @@
 import { jsonResponse, optionsResponse } from '@/lib/http';
 import {
-  checkRateLimit,
+  checkMemoryRateLimit,
   getClientIp,
   sha256Hex,
   verifyLicenseKey,
@@ -26,7 +26,7 @@ async function handleVerify(
   }
 ) {
   const ip = getClientIp(req);
-  const allowed = await checkRateLimit(`verify:${sha256Hex(ip).slice(0, 16)}`, 120, 60);
+  const allowed = checkMemoryRateLimit(`verify:${sha256Hex(ip).slice(0, 16)}`, 120, 60);
   if (!allowed) {
     return jsonResponse(
       { valid: false, reason: 'rate_limited', message: 'Too many requests. Please wait a moment.' },

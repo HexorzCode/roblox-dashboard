@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { ensurePg, isPostgresConfigured, parseJsonRow } from '@/lib/postgres';
 import {
   getStorageMode,
   isRedisConfigured,
@@ -97,7 +98,7 @@ function getGlobalState(): GlobalAfkState {
   }
 
   const state = globalThis.__afkDashboardState;
-  if (!state.keepaliveStarted && !isRedisConfigured()) {
+  if (!state.keepaliveStarted && getStorageMode() === 'local') {
     state.keepaliveStarted = true;
     const timer = setInterval(() => {
       for (const client of state.sseClients) {
@@ -118,11 +119,11 @@ function getGlobalState(): GlobalAfkState {
 
 function scheduleSaveLocal(): void {
   const state = getGlobalState();
-  if (process.env.VERCEL && !isRedisConfigured()) {
+  if (process.env.VERCEL && getStorageMode() === 'local') {
     if (!state.warnedReadOnly) {
       state.warnedReadOnly = true;
       console.warn(
-        '[store] Berjalan di Vercel tanpa UPSTASH_REDIS_REST_URL/TOKEN. Data hanya disimpan di memori sementara.'
+        '[store] Berjalan di Vercel tanpa DATABASE_URL atau UPSTASH_REDIS_REST_URL/TOKEN. Data hanya disimpan di memori sementara.'
       );
     }
     return;
@@ -414,7 +415,62 @@ function getSnapshotLocal(): DashboardSnapshot {
   };
 }
 
+async function readAccountsPg(): Promise<AccountRecord[]> {
+  const sql = await ensurePg();
+  const rows = (await sql.query('SELECT data FROM afk_accounts')) as Array<{ data: unknown }>;
+  const out: AccountRecord[] = [];
+  for (const row of rows) {
+    const parsed = parseJsonRow<AccountRecord>(row.data);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+async function readTradesPg(limit = MAX_TRADES): Promise<TradeRecord[]> {
+  const sql = await ensurePg();
+  const rows = (await sql.query(
+    'SELECT data FROM afk_trades ORDER BY ts DESC LIMIT $1',
+    [Math.max(1, limit)]
+  )) as Array<{ data: unknown }>;
+  const out: TradeRecord[] = [];
+  for (const row of rows) {
+    const parsed = parseJsonRow<TradeRecord>(row.data);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+async function readMarketTransactionsPg(
+  limit = MAX_MARKET_TX
+): Promise<MarketTransactionRecord[]> {
+  const sql = await ensurePg();
+  const rows = (await sql.query(
+    'SELECT data FROM afk_market_tx ORDER BY ts DESC LIMIT $1',
+    [Math.max(1, limit)]
+  )) as Array<{ data: unknown }>;
+  const out: MarketTransactionRecord[] = [];
+  for (const row of rows) {
+    const parsed = parseJsonRow<MarketTransactionRecord>(row.data);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
 export async function getSnapshot(): Promise<DashboardSnapshot> {
+  if (isPostgresConfigured()) {
+    const [accounts, trades, marketTransactions] = await Promise.all([
+      readAccountsPg(),
+      readTradesPg(MAX_TRADES),
+      readMarketTransactionsPg(MAX_MARKET_TX),
+    ]);
+    return {
+      serverTime: Date.now(),
+      accounts,
+      trades,
+      marketTransactions,
+      storageMode: 'postgres',
+    };
+  }
   if (isRedisConfigured()) {
     const [accountsMap, trades, marketTransactions] = await Promise.all([
       readAccountsRedis(),
@@ -441,7 +497,7 @@ export function subscribeSse(fn: SseSubscriber): () => void {
 }
 
 export function broadcastUpdate(): void {
-  if (isRedisConfigured()) return;
+  if (getStorageMode() !== 'local') return;
   const { sseClients } = getGlobalState();
   if (sseClients.size === 0) return;
   const data = `event: update\ndata: ${JSON.stringify(getSnapshotLocal())}\n\n`;
@@ -717,6 +773,7 @@ export async function handleReport(body: unknown): Promise<void> {
 
   const id = String(keyRaw);
   const now = Date.now();
+  const usePg = isPostgresConfigured();
   const useRedis = isRedisConfigured();
 
   let prev: AccountRecord | undefined;
@@ -751,7 +808,21 @@ export async function handleReport(body: unknown): Promise<void> {
     marketRaws.push(payload.marketEvent as Record<string, unknown>);
   }
 
-  if (useRedis) {
+  if (usePg) {
+    const sql = await ensurePg();
+    const [accRows, recentTrades, recentMarket] = await Promise.all([
+      sql.query('SELECT data FROM afk_accounts WHERE id = $1 LIMIT 1', [id]),
+      tradeRaw ? readTradesPg(40) : Promise.resolve([] as TradeRecord[]),
+      marketRaws.length > 0
+        ? readMarketTransactionsPg(60)
+        : Promise.resolve([] as MarketTransactionRecord[]),
+    ]);
+    if (accRows.length > 0) {
+      prev = parseJsonRow<AccountRecord>(accRows[0]?.data) ?? undefined;
+    }
+    existingTrades = recentTrades;
+    existingMarketTx = recentMarket;
+  } else if (useRedis) {
     const [prevRaw, recentTrades, recentMarket] = await Promise.all([
       redisCommand<string | null>(['HGET', REDIS_ACCOUNTS_KEY, id]),
       tradeRaw ? readTradesRedis(40) : Promise.resolve([] as TradeRecord[]),
@@ -964,6 +1035,56 @@ export async function handleReport(body: unknown): Promise<void> {
     firstSeen: (prev && prev.firstSeen) || now,
     lastSeen: now,
   };
+
+  if (usePg) {
+    const sql = await ensurePg();
+    const queries = [
+      sql.query(
+        `INSERT INTO afk_accounts (id, last_seen, data)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (id) DO UPDATE SET last_seen = EXCLUDED.last_seen, data = EXCLUDED.data`,
+        [id, updatedAccount.lastSeen, JSON.stringify(updatedAccount)]
+      ),
+    ];
+    if (savedTrade) {
+      queries.push(
+        sql.query(
+          `INSERT INTO afk_trades (id, ts, data)
+           VALUES ($1, $2, $3::jsonb)
+           ON CONFLICT (id) DO NOTHING`,
+          [savedTrade.id, savedTrade.timestamp, JSON.stringify(savedTrade)]
+        )
+      );
+      queries.push(
+        sql.query(
+          `DELETE FROM afk_trades
+           WHERE id NOT IN (SELECT id FROM afk_trades ORDER BY ts DESC LIMIT $1)`,
+          [MAX_TRADES]
+        )
+      );
+    }
+    if (savedMarketEvents.length > 0) {
+      for (const mItem of savedMarketEvents) {
+        queries.push(
+          sql.query(
+            `INSERT INTO afk_market_tx (id, ts, data)
+             VALUES ($1, $2, $3::jsonb)
+             ON CONFLICT (id) DO NOTHING`,
+            [mItem.id, mItem.timestamp, JSON.stringify(mItem)]
+          )
+        );
+      }
+      queries.push(
+        sql.query(
+          `DELETE FROM afk_market_tx
+           WHERE id NOT IN (SELECT id FROM afk_market_tx ORDER BY ts DESC LIMIT $1)`,
+          [MAX_MARKET_TX]
+        )
+      );
+    }
+    await sql.transaction(queries);
+    return;
+  }
 
   if (useRedis) {
     const cmds: (string | number)[][] = [
@@ -1222,6 +1343,46 @@ export async function buildDemoAccounts(): Promise<void> {
     },
   ];
 
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const [existingTrades, existingMarket] = await Promise.all([
+      readTradesPg(1),
+      readMarketTransactionsPg(1),
+    ]);
+    const queries = demo.map((acc) =>
+      sql.query(
+        `INSERT INTO afk_accounts (id, last_seen, data)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (id) DO UPDATE SET last_seen = EXCLUDED.last_seen, data = EXCLUDED.data`,
+        [acc.id, acc.lastSeen, JSON.stringify(acc)]
+      )
+    );
+    if (existingTrades.length === 0) {
+      queries.push(
+        sql.query(
+          `INSERT INTO afk_trades (id, ts, data)
+           VALUES ($1, $2, $3::jsonb)
+           ON CONFLICT (id) DO NOTHING`,
+          [demoTrade.id, demoTrade.timestamp, JSON.stringify(demoTrade)]
+        )
+      );
+    }
+    if (existingMarket.length === 0) {
+      for (const mItem of demoMarket) {
+        queries.push(
+          sql.query(
+            `INSERT INTO afk_market_tx (id, ts, data)
+             VALUES ($1, $2, $3::jsonb)
+             ON CONFLICT (id) DO NOTHING`,
+            [mItem.id, mItem.timestamp, JSON.stringify(mItem)]
+          )
+        );
+      }
+    }
+    await sql.transaction(queries);
+    return;
+  }
+
   if (isRedisConfigured()) {
     const [existingTrades, existingMarket] = await Promise.all([
       readTradesRedis(1),
@@ -1260,6 +1421,11 @@ export async function buildDemoAccounts(): Promise<void> {
 }
 
 export async function clearTrades(): Promise<number> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query('DELETE FROM afk_trades RETURNING id')) as Array<{ id: string }>;
+    return rows.length;
+  }
   if (isRedisConfigured()) {
     const len = await redisCommand<number>(['LLEN', REDIS_TRADES_KEY]);
     await redisCommand(['DEL', REDIS_TRADES_KEY]);
@@ -1274,6 +1440,11 @@ export async function clearTrades(): Promise<number> {
 }
 
 export async function clearMarketTransactions(): Promise<number> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query('DELETE FROM afk_market_tx RETURNING id')) as Array<{ id: string }>;
+    return rows.length;
+  }
   if (isRedisConfigured()) {
     const len = await redisCommand<number>(['LLEN', REDIS_MARKET_KEY]);
     await redisCommand(['DEL', REDIS_MARKET_KEY]);
@@ -1293,6 +1464,16 @@ export async function clearOfflineAccounts(timeoutSec?: number | null): Promise<
       ? timeoutSec * 1000
       : OFFLINE_MS;
   const now = Date.now();
+
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const cutoffTs = now - cutoffMs;
+    const rows = (await sql.query(
+      'DELETE FROM afk_accounts WHERE last_seen < $1 RETURNING id',
+      [cutoffTs]
+    )) as Array<{ id: string }>;
+    return rows.length;
+  }
 
   if (isRedisConfigured()) {
     const accounts = await readAccountsRedis();
@@ -1325,6 +1506,13 @@ export async function clearOfflineAccounts(timeoutSec?: number | null): Promise<
 
 export async function deleteAccount(id: string): Promise<boolean> {
   if (!id) return false;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query('DELETE FROM afk_accounts WHERE id = $1 RETURNING id', [
+      id,
+    ])) as Array<{ id: string }>;
+    return rows.length > 0;
+  }
   if (isRedisConfigured()) {
     const removed = await redisCommand<number>(['HDEL', REDIS_ACCOUNTS_KEY, id]);
     return Number(removed) > 0;
@@ -1340,6 +1528,15 @@ export async function deleteAccount(id: string): Promise<boolean> {
 }
 
 export async function resetAccounts(): Promise<void> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.transaction([
+      sql.query('DELETE FROM afk_accounts'),
+      sql.query('DELETE FROM afk_trades'),
+      sql.query('DELETE FROM afk_market_tx'),
+    ]);
+    return;
+  }
   if (isRedisConfigured()) {
     await redisPipeline([
       ['DEL', REDIS_ACCOUNTS_KEY],
