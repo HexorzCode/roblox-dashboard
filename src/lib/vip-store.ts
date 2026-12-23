@@ -20,7 +20,7 @@ export interface VipPlanConfig {
 export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
   '3d': {
     id: '3d',
-    label: 'VIP 3 Day',
+    label: 'Premium 3 Day',
     durationDays: 3,
     ttlHours: 72,
     amountIdr: 15000,
@@ -28,7 +28,7 @@ export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
   },
   '7d': {
     id: '7d',
-    label: 'VIP 7 Day',
+    label: 'Premium 7 Day',
     durationDays: 7,
     ttlHours: 168,
     amountIdr: 30000,
@@ -36,7 +36,7 @@ export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
   },
   '30d': {
     id: '30d',
-    label: 'VIP 30 Day',
+    label: 'Premium 30 Day',
     durationDays: 30,
     ttlHours: 720,
     amountIdr: 80000,
@@ -299,7 +299,7 @@ export async function createVipOrder(opts: {
 }): Promise<VipOrderRecord> {
   const plan = VIP_PLANS[opts.planId];
   if (!plan) {
-    throw new Error('Invalid VIP plan');
+    throw new Error('Invalid Premium plan');
   }
   let code = generateOrderCode();
   for (let i = 0; i < 5; i++) {

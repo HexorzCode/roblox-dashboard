@@ -123,7 +123,7 @@ export function normalizeKey(raw: string): string {
   return raw.trim().toUpperCase().replace(/\s+/g, '');
 }
 
-export function generateKeyString(prefix: 'HX2' | 'VIP'): string {
+export function generateKeyString(prefix: 'HX2' | 'PREM' | 'VIP'): string {
   const bytes = crypto.randomBytes(12);
   const chars: string[] = [];
   for (let i = 0; i < 12; i++) {
@@ -783,7 +783,7 @@ export async function createLicenseKey(opts: {
   bindHwid?: boolean;
   source: 'lootlabs' | 'admin' | 'dev' | 'sociabuzz';
 }): Promise<LicenseKeyRecord> {
-  const prefix = opts.kind === 'vip' ? 'VIP' : 'HX2';
+  const prefix = opts.kind === 'vip' ? 'PREM' : 'HX2';
   let key = generateKeyString(prefix);
   for (let i = 0; i < 5; i++) {
     const exists = await getKeyRecord(key);
@@ -1379,10 +1379,10 @@ export async function verifyLicenseKey(opts: {
     recoveredByHwid: recoveredByHwid || undefined,
     message: recoveredByHwid
       ? rec.kind === 'vip'
-        ? 'VIP HWID verified!'
+        ? 'Premium HWID verified!'
         : 'Active HWID verified!'
       : rec.kind === 'vip'
-        ? 'VIP key verified!'
+        ? 'Premium key verified!'
         : 'Key verified!',
     type: rec.kind,
     expiresAt: rec.expiresAt,

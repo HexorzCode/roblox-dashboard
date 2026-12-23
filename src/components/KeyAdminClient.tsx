@@ -378,7 +378,7 @@ export default function KeyAdminClient() {
           <strong className="mono">{stats?.activeFreeKeys ?? 0}</strong>
         </div>
         <div className="kx-stat-card">
-          <span>Active VIP</span>
+          <span>Active Premium</span>
           <strong className="mono kx-purple">{stats?.activeVipKeys ?? 0}</strong>
         </div>
         <div className="kx-stat-card">
@@ -408,7 +408,7 @@ export default function KeyAdminClient() {
       {/* Two-column: Generator + Integration Info */}
       <section className="kx-grid-2">
         <form className="kx-card" onSubmit={handleCreateKeys}>
-          <h2 className="kx-section-title">Generate VIP / Manual Key</h2>
+          <h2 className="kx-section-title">Generate Premium / Manual Key</h2>
           <div className="kx-form-grid">
             <label className="kx-field">
               <span>Type</span>
@@ -417,7 +417,7 @@ export default function KeyAdminClient() {
                 value={genKind}
                 onChange={(e) => setGenKind(e.target.value as 'vip' | 'free')}
               >
-                <option value="vip">VIP (VIP-XXXX-...)</option>
+                <option value="vip">Premium (PREM-XXXX-...)</option>
                 <option value="free">Free (HX2-XXXX-...)</option>
               </select>
             </label>
@@ -580,7 +580,7 @@ export default function KeyAdminClient() {
                 className={`kx-pill-tab ${filter === tab ? 'active' : ''}`}
                 onClick={() => setFilter(tab)}
               >
-                {tab.toUpperCase()}
+                {tab === 'vip' ? 'PREMIUM' : tab.toUpperCase()}
               </button>
             ))}
           </div>
@@ -622,7 +622,7 @@ export default function KeyAdminClient() {
                     </td>
                     <td>
                       <span className={item.kind === 'vip' ? 'kx-pill-vip' : 'kx-pill-free'}>
-                        {item.kind.toUpperCase()}
+                        {item.kind === 'vip' ? 'PREMIUM' : item.kind.toUpperCase()}
                       </span>
                     </td>
                     <td>

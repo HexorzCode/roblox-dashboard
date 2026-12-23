@@ -49,7 +49,8 @@ export async function POST(req: Request) {
       count?: number;
     };
 
-    const kind: KeyKind = body.kind === 'free' ? 'free' : 'vip';
+    const rawKind = String(body.kind || 'vip').toLowerCase();
+    const kind: KeyKind = rawKind === 'free' ? 'free' : 'vip';
     const rawTtl = body.ttlHours;
     let ttlHours: number | null = null;
     if (rawTtl !== null && rawTtl !== undefined && rawTtl !== 0) {
@@ -66,7 +67,7 @@ export async function POST(req: Request) {
       const rec = await createLicenseKey({
         kind,
         ttlHours,
-        note: body.note ? String(body.note) : kind === 'vip' ? 'VIP Manual' : 'Manual Key',
+        note: body.note ? String(body.note) : kind === 'vip' ? 'Premium Manual' : 'Manual Key',
         bindHwid: body.bindHwid ?? true,
         source: 'admin',
       });

@@ -8,7 +8,7 @@ interface Props {
 }
 
 function formatRemaining(expiresAt: number | null): string {
-  if (expiresAt === null) return 'Permanent (VIP)';
+  if (expiresAt === null) return 'Permanent (Premium)';
   const diffSec = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
   const h = Math.floor(diffSec / 3600);
   const m = Math.floor((diffSec % 3600) / 60);

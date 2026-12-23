@@ -156,7 +156,7 @@ export default function KeyGetClient({ ttlHours, lootlabsConfigured }: Props) {
               </span>
               <span className="kx-social-meta">
                 <span className="kx-social-title">Discord Server</span>
-                <span className="kx-social-sub">Support, updates &amp; VIP</span>
+                <span className="kx-social-sub">Support, updates &amp; Premium</span>
               </span>
             </a>
 
@@ -180,7 +180,7 @@ export default function KeyGetClient({ ttlHours, lootlabsConfigured }: Props) {
         </div>
 
         <p className="kx-footnote">
-          Keys automatically expire after {ttlHours} hours. Need a permanent VIP key without ads?{' '}
+          Keys automatically expire after {ttlHours} hours. Need a Premium key without ads?{' '}
           <a
             href={DISCORD_INVITE_URL}
             target="_blank"
