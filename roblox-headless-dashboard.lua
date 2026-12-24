@@ -1,6 +1,6 @@
 --[[
 	FPS Booster + AntiAFK + Local Web Dashboard Reporter (Headless / No GUI)
-	Tracked Attributes: TimePoints, Chocolate
+	Tracked Attributes: TimePoints (P Coin), Chocolate, Cash, Power + Backpack (Pets, Eggs, Fruits, Equipment)
 	Dashboard URL: http://127.0.0.1:3456
 ]]
 local decalsyeeted = true -- true = sembunyikan decal/texture
@@ -10,10 +10,11 @@ local FPS_CAP = 15
 local AUTO_NEW = true
 local HEADLESS = true -- tekan RightShift untuk toggle 3D + GUI
 
--- Pengaturan Dashboard Lokal
+-- Pengaturan Dashboard Lokal / Cloud
 local DASHBOARD_URL = "http://127.0.0.1:3456/api/report"
+local LICENSE_KEY = "" -- opsional: isi VIP Key kamu (jika kosong, otomatis cek HexaHubV2/key.txt)
 local REPORT_INTERVAL = 15 -- kirim heartbeat + data tiap 15 detik
-local TRACKED_ATTRS = { "TimePoints", "Chocolate" }
+local TRACKED_ATTRS = { "TimePoints", "PCoin", "P Coin", "Chocolate", "Cash", "Money", "Power" }
 
 local g = game
 local w = g:GetService("Workspace")
@@ -207,22 +208,91 @@ do
 	local startTime = os.clock()
 	local sessionStart = {}
 
+	local function resolveLicenseKey()
+		if type(LICENSE_KEY) == "string" and LICENSE_KEY ~= "" then
+			return LICENSE_KEY
+		end
+		local ok, res = pcall(function()
+			if type(isfile) == "function" and type(readfile) == "function" and isfile("HexaHubV2/key.txt") then
+				return tostring(readfile("HexaHubV2/key.txt")):gsub("%s+", "")
+			end
+			return ""
+		end)
+		if ok and type(res) == "string" and res ~= "" then
+			return res
+		end
+		return nil
+	end
+
 	local function collectStats()
 		local stats = {}
-		for _, attrName in ipairs(TRACKED_ATTRS) do
-			local val = player:GetAttribute(attrName)
+		local leaderstats = player:FindFirstChild("leaderstats")
+		local wallet = player:FindFirstChild("Wallet")
+
+		local function readNumberAttr(name)
+			local val = player:GetAttribute(name)
 			if val ~= nil then
-				stats[attrName] = val
 				local num = tonumber(val)
-				if num and sessionStart[attrName] == nil then
-					sessionStart[attrName] = num
-				end
+				if num then return num end
+			end
+			return nil
+		end
+
+		local timePoints = readNumberAttr("TimePoints") or readNumberAttr("PCoin") or readNumberAttr("P Coin")
+		if timePoints ~= nil then
+			stats["TimePoints"] = math.floor(timePoints)
+		end
+
+		local chocolate = readNumberAttr("Chocolate")
+		if chocolate ~= nil then
+			stats["Chocolate"] = math.floor(chocolate)
+		end
+
+		local cashVal = nil
+		if wallet then
+			local cashObj = wallet:FindFirstChild("Cash")
+			if cashObj and (cashObj:IsA("NumberValue") or cashObj:IsA("IntValue")) then
+				cashVal = tonumber(cashObj.Value)
+			end
+		end
+		if cashVal == nil then
+			cashVal = readNumberAttr("Cash") or readNumberAttr("CashEarned")
+		end
+		if cashVal ~= nil then
+			stats["Cash"] = math.floor(cashVal)
+		end
+
+		local forceVal = readNumberAttr("Force") or readNumberAttr("Power")
+		if forceVal == nil and leaderstats then
+			local fObj = leaderstats:FindFirstChild("Force") or leaderstats:FindFirstChild("Power")
+			if fObj and (fObj:IsA("NumberValue") or fObj:IsA("IntValue")) then
+				forceVal = tonumber(fObj.Value)
+			end
+		end
+		if forceVal ~= nil then
+			stats["Power"] = math.floor(forceVal)
+		end
+
+		for k, val in pairs(stats) do
+			local num = tonumber(val)
+			if num and sessionStart[k] == nil then
+				sessionStart[k] = num
 			end
 		end
 		return stats
 	end
 
-	local function collectFruitInventory()
+	local function decodeJsonAttr(attrName)
+		local raw = player:GetAttribute(attrName)
+		if type(raw) ~= "string" or raw == "" then return nil end
+		local ok, parsed = pcall(HttpService.JSONDecode, HttpService, raw)
+		if ok and type(parsed) == "table" then
+			return parsed
+		end
+		return nil
+	end
+
+	local function collectFruitAndBackpack()
 		local seen = {}
 		local byMutation = {}
 		local bucketMap = {}
@@ -230,12 +300,108 @@ do
 		local mutatedTotal = 0
 		local giantTotal = 0
 
+		local petsMap = {}
+		local eggsMap = {}
+		local fruitsMap = {}
+		local equipMap = {}
+
+		local function addPet(name, rarity, mutation, level, qty)
+			local pKey = name .. "|" .. rarity .. "|" .. mutation .. "|" .. tostring(level)
+			local pItem = petsMap[pKey]
+			if not pItem then
+				pItem = { name = name, rarity = rarity, mutation = mutation, level = level, count = 0 }
+				petsMap[pKey] = pItem
+			end
+			pItem.count += qty
+		end
+
+		local function addEgg(name, rarity, qty)
+			local eKey = name .. "|" .. rarity
+			local eItem = eggsMap[eKey]
+			if not eItem then
+				eItem = { name = name, rarity = rarity, count = 0 }
+				eggsMap[eKey] = eItem
+			end
+			eItem.count += qty
+		end
+
+		local function addEquipment(name, slot, tier, bonus, qty)
+			local qKey = name .. "|" .. slot .. "|" .. tier
+			local qItem = equipMap[qKey]
+			if not qItem then
+				qItem = { name = name, slot = slot, tier = tier, bonus = bonus, count = 0 }
+				equipMap[qKey] = qItem
+			end
+			qItem.count += qty
+		end
+
+		-- 1) PenPets JSON attribute
+		local penPets = decodeJsonAttr("PenPets")
+		if penPets then
+			for _, pet in ipairs(penPets) do
+				if type(pet) == "table" then
+					local name = tostring(pet.Species or pet.Name or pet.Pet or "Pet")
+					local rarity = tostring(pet.Tier or pet.Rarity or "Common")
+					local mutation = tostring(pet.Mutation or "Normal")
+					local level = tonumber(pet.Level) or 1
+					addPet(name, rarity, mutation, level, 1)
+				end
+			end
+		end
+
+		-- 2) PenEggs JSON attribute
+		local penEggs = decodeJsonAttr("PenEggs")
+		if penEggs then
+			for _, egg in ipairs(penEggs) do
+				if type(egg) == "table" then
+					local name = tostring(egg.Egg or egg.Species or egg.Name or "Egg")
+					local rarity = tostring(egg.Mutation or egg.Tier or egg.Rarity or "Basic")
+					local cnt = tonumber(egg.Count) or 1
+					addEgg(name, rarity, cnt)
+				end
+			end
+		end
+
+		-- 3) MountsOwned & Trails attributes as Equipment
+		local mountsRaw = player:GetAttribute("MountsOwned")
+		if type(mountsRaw) == "string" and mountsRaw ~= "" then
+			local mountBonus = tonumber(player:GetAttribute("MountBonus")) or 1
+			local equippedMount = tostring(player:GetAttribute("EquippedMount") or "")
+			for mountName in string.gmatch(mountsRaw, "[^,]+") do
+				local cleanMount = mountName:match("^%s*(.-)%s*$")
+				if cleanMount ~= "" then
+					local tier = (cleanMount == equippedMount) and "Equipped" or "Owned"
+					local bonus = (mountBonus > 1) and ("+" .. tostring(math.floor((mountBonus - 1) * 100 + 0.5)) .. "% Speed") or "Mount"
+					addEquipment(cleanMount .. " Mount", "Mount", tier, bonus, 1)
+				end
+			end
+		end
+
+		local trailsRaw = decodeJsonAttr("Trails")
+		if trailsRaw then
+			local equippedTrail = tostring(player:GetAttribute("Trail") or "")
+			for _, tr in ipairs(trailsRaw) do
+				local trName = tostring(tr or "")
+				if trName ~= "" then
+					local tier = (trName == equippedTrail) and "Equipped" or "Owned"
+					addEquipment(trName .. " Trail", "Trail", tier, "Cosmetic", 1)
+				end
+			end
+		end
+
+		-- 4) Scan Backpack, Character, and optional folders
 		local function scanContainer(container)
 			if not container then return end
 			for _, child in ipairs(container:GetChildren()) do
-				if child:IsA("Tool") and not seen[child] then
+				if not seen[child] then
 					local fruitName = child:GetAttribute("Fruit")
-					if type(fruitName) == "string" and fruitName ~= "" then
+					local petName = child:GetAttribute("Pet") or child:GetAttribute("Species")
+					local eggName = child:GetAttribute("Egg") or child:GetAttribute("EggName")
+					local equipName = child:GetAttribute("Equipment") or child:GetAttribute("Gear")
+					local catAttr = string.lower(tostring(child:GetAttribute("Category") or child:GetAttribute("Type") or ""))
+					local lowerName = string.lower(child.Name)
+
+					if child:IsA("Tool") and type(fruitName) == "string" and fruitName ~= "" then
 						seen[child] = true
 						local mutRaw = child:GetAttribute("Mutation")
 						local mutation = (type(mutRaw) == "string" and mutRaw ~= "") and mutRaw or "Normal"
@@ -267,6 +433,59 @@ do
 							entry.giantCount += 1
 						end
 						entry.fruits[fruitName] = (entry.fruits[fruitName] or 0) + 1
+
+						local fKey = fruitName .. "|" .. mutation .. "|" .. tostring(math.floor(giantPct))
+						local fItem = fruitsMap[fKey]
+						if not fItem then
+							fItem = {
+								name = fruitName,
+								mutation = mutation,
+								sizePercent = math.floor(giantPct),
+								count = 0,
+							}
+							fruitsMap[fKey] = fItem
+						end
+						fItem.count += 1
+					elseif (type(petName) == "string" and petName ~= "") or catAttr == "pet" or catAttr == "pets" then
+						seen[child] = true
+						local name = (type(petName) == "string" and petName ~= "") and petName or child.Name
+						local rarity = tostring(child:GetAttribute("Tier") or child:GetAttribute("Rarity") or "Common")
+						local mutation = tostring(child:GetAttribute("Mutation") or "Normal")
+						local level = tonumber(child:GetAttribute("Level")) or 1
+						addPet(name, rarity, mutation, level, 1)
+					elseif (type(eggName) == "string" and eggName ~= "") or catAttr == "egg" or catAttr == "eggs" or (child:IsA("Tool") and string.find(lowerName, "egg", 1, true) ~= nil) then
+						seen[child] = true
+						local name = (type(eggName) == "string" and eggName ~= "") and eggName or child.Name
+						local rarity = tostring(child:GetAttribute("Mutation") or child:GetAttribute("Rarity") or child:GetAttribute("Tier") or "Basic")
+						addEgg(name, rarity, 1)
+					elseif child:IsA("Tool") or (type(equipName) == "string" and equipName ~= "") or catAttr == "equipment" or catAttr == "gear" then
+						seen[child] = true
+						local name = (type(equipName) == "string" and equipName ~= "") and equipName or child.Name
+						local slot = tostring(child:GetAttribute("Slot") or child:GetAttribute("Type") or "")
+						local tier = tostring(child:GetAttribute("Tier") or child:GetAttribute("Rarity") or "")
+						local bonus = tostring(child:GetAttribute("Bonus") or "")
+
+						if name == "Axe" then
+							local axeLv = tonumber(player:GetAttribute("AxeLevel")) or 0
+							local axeBonus = tonumber(player:GetAttribute("AxeBonus")) or 1
+							slot = slot ~= "" and slot or "Weapon"
+							tier = tier ~= "" and tier or ("Lv." .. tostring(axeLv))
+							bonus = bonus ~= "" and bonus or (tostring(axeBonus) .. "x Power")
+						elseif name == "Bat" then
+							slot = slot ~= "" and slot or "Weapon"
+							tier = tier ~= "" and tier or "Hotbar"
+							bonus = bonus ~= "" and bonus or "Knockback"
+						elseif name == "Trap" then
+							slot = slot ~= "" and slot or "Trap"
+							tier = tier ~= "" and tier or "Utility"
+							bonus = bonus ~= "" and bonus or "Base Defense"
+						else
+							slot = slot ~= "" and slot or "Gear"
+							tier = tier ~= "" and tier or "Owned"
+							bonus = bonus ~= "" and bonus or "Tool"
+						end
+
+						addEquipment(name, slot, tier, bonus, 1)
 					end
 				end
 			end
@@ -274,6 +493,17 @@ do
 
 		scanContainer(player:FindFirstChildOfClass("Backpack"))
 		scanContainer(player.Character)
+		scanContainer(player:FindFirstChild("Pets"))
+		scanContainer(player:FindFirstChild("Eggs"))
+		scanContainer(player:FindFirstChild("Equipment"))
+
+		local function mapToList(tbl)
+			local list = {}
+			for _, v in pairs(tbl) do
+				table.insert(list, v)
+			end
+			return list
+		end
 
 		local entries = {}
 		for _, entry in pairs(bucketMap) do
@@ -286,12 +516,18 @@ do
 			giantTotal = giantTotal,
 			byMutation = byMutation,
 			entries = entries,
+		}, {
+			pets = mapToList(petsMap),
+			eggs = mapToList(eggsMap),
+			fruits = mapToList(fruitsMap),
+			equipment = mapToList(equipMap),
 		}
 	end
 
 	sendReportNow = function()
 		pcall(function()
 			if not httpRequest then return end
+			local fruitInv, backpack = collectFruitAndBackpack()
 			local payload = {
 				userId = player.UserId,
 				username = player.Name,
@@ -301,9 +537,11 @@ do
 				uptimeSec = math.floor(os.clock() - startTime),
 				headless = headless,
 				fpsCap = FPS_CAP,
+				licenseKey = resolveLicenseKey(),
 				stats = collectStats(),
 				sessionStart = sessionStart,
-				fruitInventory = collectFruitInventory(),
+				fruitInventory = fruitInv,
+				backpack = backpack,
 			}
 
 			httpRequest({

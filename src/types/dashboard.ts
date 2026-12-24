@@ -34,6 +34,56 @@ export interface FruitInventorySummary {
   updatedAt: number;
 }
 
+export interface BackpackPetItem {
+  id: string;
+  name: string;
+  rarity: string;
+  mutation: string;
+  level: number;
+  count: number;
+}
+
+export interface BackpackEggItem {
+  id: string;
+  name: string;
+  rarity: string;
+  count: number;
+}
+
+export interface BackpackFruitItem {
+  id: string;
+  name: string;
+  mutation: string;
+  sizePercent: number;
+  count: number;
+}
+
+export interface BackpackEquipmentItem {
+  id: string;
+  name: string;
+  slot: string;
+  tier: string;
+  bonus: string;
+  count: number;
+}
+
+export interface AccountBackpack {
+  pets: BackpackPetItem[];
+  eggs: BackpackEggItem[];
+  fruits: BackpackFruitItem[];
+  equipment: BackpackEquipmentItem[];
+  updatedAt: number;
+}
+
+export interface RecentLootItem {
+  id: string;
+  category: 'pets' | 'eggs' | 'fruits' | 'equipment';
+  itemName: string;
+  detail: string;
+  quantity: number;
+  obtainedAt: number;
+}
+
 export interface TradeRecord {
   id: string;
   txKey?: string;
@@ -138,6 +188,10 @@ export interface AccountRecord {
   tradesSent?: number;
   lastTradeAt?: number | null;
   fruitInventory?: FruitInventorySummary;
+  backpack?: AccountBackpack;
+  recentLoot?: RecentLootItem[];
+  ownerDiscordId?: string | null;
+  ownerKeyHash?: string | null;
   marketSummary?: MarketAccountSummary;
   stats: Record<string, StatEntry>;
   history: HistorySample[];

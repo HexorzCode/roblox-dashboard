@@ -36,7 +36,8 @@ export async function POST(req: Request) {
       }
     }
 
-    await handleReport(body);
+    const headerKey = req.headers.get('x-hexahub-key');
+    await handleReport(body, { headerKey });
     return jsonResponse({ ok: true });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gagal memproses report';
