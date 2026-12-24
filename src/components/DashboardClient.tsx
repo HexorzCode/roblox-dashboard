@@ -510,6 +510,9 @@ export default function DashboardClient({
           </div>
 
           <div className="header-actions">
+            <a className="btn btn-ghost" href="/admin/keys">
+              Key &amp; VIP Admin
+            </a>
             <button
               id="btn-open-script"
               className="btn btn-primary"

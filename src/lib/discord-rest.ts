@@ -25,12 +25,182 @@ export const HEXABLOX_DISCORD_DEFAULTS = {
     publicChat: '1584558715921502350',
   },
   roles: {
+    owner: (process.env.DISCORD_OWNER_ROLE_ID || '').trim(),
+    admin: '1584420559658426491',
+    moderator: '1584420562480930846',
+    member: '1584420639589269689',
     announcePing: '1584558683998789723',
     updatePing: '1584558685869441044',
     giveawayPing: '1584558688033710171',
     premiumUser: '1585694110394753257',
   },
 };
+
+export interface DiscordRoleMeta {
+  id: string;
+  name: string;
+  color: string;
+  priority: number;
+  kind: 'owner' | 'staff' | 'premium' | 'member' | 'ping' | 'other';
+}
+
+export const HEXABLOX_ROLE_CATALOG: DiscordRoleMeta[] = [
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.admin,
+    name: 'Admin',
+    color: '#ef4444',
+    priority: 90,
+    kind: 'staff',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.moderator,
+    name: 'Moderator',
+    color: '#f59e0b',
+    priority: 80,
+    kind: 'staff',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.premiumUser,
+    name: 'Premium User',
+    color: '#a855f7',
+    priority: 70,
+    kind: 'premium',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.member,
+    name: 'Member',
+    color: '#94a3b8',
+    priority: 30,
+    kind: 'member',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.announcePing,
+    name: 'Announcement Ping',
+    color: '#38bdf8',
+    priority: 20,
+    kind: 'ping',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.updatePing,
+    name: 'Script Update Ping',
+    color: '#34d399',
+    priority: 15,
+    kind: 'ping',
+  },
+  {
+    id: HEXABLOX_DISCORD_DEFAULTS.roles.giveawayPing,
+    name: 'Giveaway Ping',
+    color: '#f472b6',
+    priority: 10,
+    kind: 'ping',
+  },
+];
+
+function intColorToHex(color: number | undefined): string {
+  if (!color || color <= 0) return '#94a3b8';
+  return `#${color.toString(16).padStart(6, '0')}`;
+}
+
+function classifyRoleKind(id: string, name: string): DiscordRoleMeta['kind'] {
+  const lower = name.trim().toLowerCase();
+  if ((HEXABLOX_DISCORD_DEFAULTS.roles.owner && id === HEXABLOX_DISCORD_DEFAULTS.roles.owner) || lower === 'owner') {
+    return 'owner';
+  }
+  if (
+    id === HEXABLOX_DISCORD_DEFAULTS.roles.admin ||
+    id === HEXABLOX_DISCORD_DEFAULTS.roles.moderator ||
+    lower === 'admin' ||
+    lower === 'moderator'
+  ) {
+    return 'staff';
+  }
+  if (id === HEXABLOX_DISCORD_DEFAULTS.roles.premiumUser || lower === 'premium user' || lower === 'vip member') {
+    return 'premium';
+  }
+  if (id === HEXABLOX_DISCORD_DEFAULTS.roles.member || lower === 'member') {
+    return 'member';
+  }
+  if (
+    id === HEXABLOX_DISCORD_DEFAULTS.roles.announcePing ||
+    id === HEXABLOX_DISCORD_DEFAULTS.roles.updatePing ||
+    id === HEXABLOX_DISCORD_DEFAULTS.roles.giveawayPing ||
+    lower.endsWith('ping')
+  ) {
+    return 'ping';
+  }
+  return 'other';
+}
+
+function isDecorativeRoleName(name: string): boolean {
+  const trimmed = name.trim();
+  return trimmed.startsWith('--') && trimmed.endsWith('--');
+}
+
+export async function resolveDiscordMemberRoles(
+  roleIds: string[]
+): Promise<{
+  roles: DiscordRoleMeta[];
+  hasPremiumRole: boolean;
+  isStaff: boolean;
+}> {
+  const cleanIds = Array.from(
+    new Set(roleIds.map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) {
+    return { roles: [], hasPremiumRole: false, isStaff: false };
+  }
+
+  const metaById = new Map<string, DiscordRoleMeta>();
+  for (const r of HEXABLOX_ROLE_CATALOG) {
+    metaById.set(r.id, r);
+  }
+  if (HEXABLOX_DISCORD_DEFAULTS.roles.owner) {
+    metaById.set(HEXABLOX_DISCORD_DEFAULTS.roles.owner, {
+      id: HEXABLOX_DISCORD_DEFAULTS.roles.owner,
+      name: 'Owner',
+      color: '#22c55e',
+      priority: 100,
+      kind: 'owner',
+    });
+  }
+
+  // Enrich with live role names/colors when DISCORD_BOT_TOKEN is configured
+  if (isDiscordConfigured()) {
+    try {
+      const guildId = getDiscordGuildId();
+      const rawRoles = await discordFetch<
+        Array<{ id: string; name: string; position: number; color: number; managed?: boolean }>
+      >(`/guilds/${encodeURIComponent(guildId)}/roles`);
+      for (const r of rawRoles) {
+        if (r.id === guildId || r.managed || isDecorativeRoleName(r.name)) continue;
+        const kind = classifyRoleKind(r.id, r.name);
+        const existing = metaById.get(r.id);
+        metaById.set(r.id, {
+          id: r.id,
+          name: r.name,
+          color: r.color > 0 ? intColorToHex(r.color) : existing?.color || '#94a3b8',
+          priority: existing?.priority ?? (kind === 'owner' ? 100 : r.position),
+          kind,
+        });
+      }
+    } catch {
+      // Fall back to static catalog
+    }
+  }
+
+  const resolved: DiscordRoleMeta[] = [];
+  for (const id of cleanIds) {
+    const meta = metaById.get(id);
+    if (!meta || isDecorativeRoleName(meta.name)) continue;
+    resolved.push(meta);
+  }
+
+  resolved.sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
+  const hasPremiumRole = resolved.some((r) => r.kind === 'premium');
+  const isStaff = resolved.some((r) => r.kind === 'owner' || r.kind === 'staff');
+
+  return { roles: resolved, hasPremiumRole, isStaff };
+}
 
 export function getDiscordBotToken(): string {
   return (process.env.DISCORD_BOT_TOKEN || process.env.DISCORD_TOKEN || '').trim();

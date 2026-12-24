@@ -1784,6 +1784,89 @@ export async function resetPremiumKeyHwidSelfService(opts: {
   };
 }
 
+export async function findKeysByOwnerDiscordId(
+  discordUserId: string
+): Promise<LicenseKeyRecord[]> {
+  const cleanId = String(discordUserId || '').trim().slice(0, 40);
+  if (!cleanId) return [];
+
+  let records: LicenseKeyRecord[] = [];
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `SELECT data FROM hx_keys WHERE data->>'ownerDiscordId' = $1 ORDER BY created_at DESC`,
+      [cleanId]
+    )) as Array<{ data: unknown }>;
+    for (const row of rows) {
+      const parsed = parseJsonRow<LicenseKeyRecord>(row.data);
+      if (parsed) records.push(parsed);
+    }
+  } else if (isRedisConfigured()) {
+    const members = (await redisCommand<string[]>(['SMEMBERS', REDIS_KEYS_SET])) || [];
+    if (members.length > 0) {
+      const raws = await redisPipeline<string | null>(
+        members.map((k) => ['GET', `${REDIS_KEY_PREFIX}${k}`])
+      );
+      for (const raw of raws) {
+        if (!raw) continue;
+        try {
+          const parsed = JSON.parse(raw) as LicenseKeyRecord;
+          if (parsed.ownerDiscordId === cleanId) {
+            records.push(parsed);
+          }
+        } catch {
+          // ignore corrupt entry
+        }
+      }
+    }
+  } else {
+    const db = await readLocalDb();
+    records = Object.values(db.keys).filter((k) => k.ownerDiscordId === cleanId);
+  }
+
+  records.sort((a, b) => b.createdAt - a.createdAt);
+  return records;
+}
+
+export async function linkVipKeyToDiscordId(opts: {
+  key: string;
+  discordUserId: string;
+}): Promise<{ ok: boolean; error?: string; record?: LicenseKeyRecord }> {
+  const cleanUserId = String(opts.discordUserId || '').trim().slice(0, 40);
+  const cleanKey = normalizeKey(opts.key || '');
+  if (!cleanUserId || !cleanKey) {
+    return { ok: false, error: 'Masukkan kode Premium Key terlebih dahulu.' };
+  }
+
+  const rec = await getKeyRecord(cleanKey);
+  if (!rec) {
+    return { ok: false, error: 'Premium Key tidak ditemukan.' };
+  }
+  if (rec.kind !== 'vip') {
+    return { ok: false, error: 'Key ini bukan key Premium.' };
+  }
+  if (rec.revoked) {
+    return { ok: false, error: 'Key ini sudah dinonaktifkan (revoked).' };
+  }
+  const now = Date.now();
+  if (rec.expiresAt !== null && now > rec.expiresAt) {
+    return { ok: false, error: 'Premium Key ini sudah kedaluwarsa.' };
+  }
+  if (rec.ownerDiscordId && rec.ownerDiscordId !== cleanUserId) {
+    return {
+      ok: false,
+      error: 'Premium Key ini sudah tertaut ke akun Discord lain.',
+    };
+  }
+
+  if (rec.ownerDiscordId !== cleanUserId) {
+    rec.ownerDiscordId = cleanUserId;
+    await saveKeyRecord(rec);
+  }
+
+  return { ok: true, record: rec };
+}
+
 export function formatPublicKey(rec: LicenseKeyRecord): PublicKeyView {
   return toPublicView(rec);
 }

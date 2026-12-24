@@ -362,6 +362,9 @@ export default function KeyAdminClient() {
           </div>
         </div>
         <div className="kx-row-actions">
+          <a className="kx-btn kx-btn-secondary" href="/admin">
+            AFK Monitor
+          </a>
           <button type="button" className="kx-btn kx-btn-secondary" onClick={loadData} disabled={loading}>
             {loading ? 'Loading...' : 'Refresh'}
           </button>

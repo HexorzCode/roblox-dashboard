@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { getKeyRecord, normalizeKey, sha256Hex } from '@/lib/key-store';
 import { ensurePg, isPostgresConfigured, parseJsonRow } from '@/lib/postgres';
 import {
   getStorageMode,
@@ -10,7 +11,12 @@ import {
   redisPipeline,
 } from '@/lib/redis';
 import type {
+  AccountBackpack,
   AccountRecord,
+  BackpackEggItem,
+  BackpackEquipmentItem,
+  BackpackFruitItem,
+  BackpackPetItem,
   DashboardSnapshot,
   FruitInventoryEntry,
   FruitInventorySummary,
@@ -18,6 +24,7 @@ import type {
   MarketAccountSummary,
   MarketAction,
   MarketTransactionRecord,
+  RecentLootItem,
   StatEntry,
   TradeFruitItem,
   TradeRecord,
@@ -325,6 +332,285 @@ export function normalizeFruitInventory(
     entries,
     updatedAt: now,
   };
+}
+
+const MAX_BACKPACK_ITEMS_PER_CAT = 120;
+const MAX_RECENT_LOOT = 25;
+
+function cleanStr(val: unknown, fallback: string, maxLen = 64): string {
+  const s = typeof val === 'string' || typeof val === 'number' ? String(val).trim() : '';
+  return s ? s.slice(0, maxLen) : fallback;
+}
+
+function deriveFruitsFromSummary(summary: FruitInventorySummary | null): BackpackFruitItem[] {
+  if (!summary) return [];
+  const out: BackpackFruitItem[] = [];
+  for (const entry of summary.entries) {
+    if (entry.fruits && Object.keys(entry.fruits).length > 0) {
+      for (const [fruitName, count] of Object.entries(entry.fruits)) {
+        if (count <= 0) continue;
+        const cleanName = cleanStr(fruitName, 'Fruit', 64);
+        out.push({
+          id: `fr-${cleanName.toLowerCase()}-${entry.mutation.toLowerCase()}`,
+          name: cleanName,
+          mutation: entry.mutation,
+          sizePercent: entry.giantCount > 0 ? 100 : 0,
+          count,
+        });
+      }
+    } else if (entry.count > 0) {
+      out.push({
+        id: `fr-${entry.mutation.toLowerCase()}`,
+        name: `${entry.mutation} Fruit`,
+        mutation: entry.mutation,
+        sizePercent: entry.giantCount > 0 ? 100 : 0,
+        count: entry.count,
+      });
+    }
+  }
+  return out.slice(0, MAX_BACKPACK_ITEMS_PER_CAT);
+}
+
+export function normalizeAccountBackpack(
+  raw: unknown,
+  fruitSummary: FruitInventorySummary | null,
+  now: number
+): AccountBackpack | null {
+  if ((!raw || typeof raw !== 'object' || Array.isArray(raw)) && !fruitSummary) {
+    return null;
+  }
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+
+  const hasExplicitLists =
+    Array.isArray(obj.pets) ||
+    Array.isArray(obj.eggs) ||
+    Array.isArray(obj.fruits) ||
+    Array.isArray(obj.equipment);
+
+  if (!hasExplicitLists && !fruitSummary) return null;
+
+  const petsMap = new Map<string, BackpackPetItem>();
+  if (Array.isArray(obj.pets)) {
+    for (const item of obj.pets) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const name = cleanStr(r.name ?? r.petName ?? r.Name, 'Pet');
+      const rarity = cleanStr(r.rarity ?? r.Rarity, 'Common', 32);
+      const mutation = normalizeMutationLabel(cleanStr(r.mutation ?? r.Mutation, 'Normal', 40));
+      const level = Math.max(1, Math.floor(toFiniteNumber(r.level ?? r.Level) ?? 1));
+      const count = Math.max(1, Math.floor(toFiniteNumber(r.count ?? r.qty ?? r.amount) ?? 1));
+      const key = `${name.toLowerCase()}|${rarity.toLowerCase()}|${mutation.toLowerCase()}|${level}`;
+      const existing = petsMap.get(key);
+      if (existing) {
+        existing.count += count;
+      } else {
+        petsMap.set(key, {
+          id: cleanStr(r.id, `pet-${sha256Hex(key).slice(0, 10)}`, 48),
+          name,
+          rarity,
+          mutation,
+          level,
+          count,
+        });
+      }
+    }
+  }
+
+  const eggsMap = new Map<string, BackpackEggItem>();
+  if (Array.isArray(obj.eggs)) {
+    for (const item of obj.eggs) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const name = cleanStr(r.name ?? r.eggName ?? r.Name, 'Egg');
+      const rarity = cleanStr(r.rarity ?? r.Rarity ?? r.tier, 'Basic', 32);
+      const count = Math.max(1, Math.floor(toFiniteNumber(r.count ?? r.qty ?? r.amount) ?? 1));
+      const key = `${name.toLowerCase()}|${rarity.toLowerCase()}`;
+      const existing = eggsMap.get(key);
+      if (existing) {
+        existing.count += count;
+      } else {
+        eggsMap.set(key, {
+          id: cleanStr(r.id, `egg-${sha256Hex(key).slice(0, 10)}`, 48),
+          name,
+          rarity,
+          count,
+        });
+      }
+    }
+  }
+
+  const fruitsMap = new Map<string, BackpackFruitItem>();
+  if (Array.isArray(obj.fruits)) {
+    for (const item of obj.fruits) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const name = cleanStr(r.name ?? r.fruit ?? r.Fruit ?? r.Name, 'Fruit');
+      const mutation = normalizeMutationLabel(cleanStr(r.mutation ?? r.Mutation, 'Normal', 40));
+      const sizePercent = Math.max(
+        0,
+        Math.round(toFiniteNumber(r.sizePercent ?? r.giant ?? r.Giant) ?? 0)
+      );
+      const count = Math.max(1, Math.floor(toFiniteNumber(r.count ?? r.qty ?? r.amount) ?? 1));
+      const key = `${name.toLowerCase()}|${mutation.toLowerCase()}|${sizePercent}`;
+      const existing = fruitsMap.get(key);
+      if (existing) {
+        existing.count += count;
+      } else {
+        fruitsMap.set(key, {
+          id: cleanStr(r.id, `fr-${sha256Hex(key).slice(0, 10)}`, 48),
+          name,
+          mutation,
+          sizePercent,
+          count,
+        });
+      }
+    }
+  }
+
+  const equipMap = new Map<string, BackpackEquipmentItem>();
+  if (Array.isArray(obj.equipment)) {
+    for (const item of obj.equipment) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const name = cleanStr(r.name ?? r.Name, 'Equipment');
+      const slot = cleanStr(r.slot ?? r.Slot ?? r.type, 'Gear', 32);
+      const tier = cleanStr(r.tier ?? r.Tier ?? r.rarity, 'Tier I', 32);
+      const bonus = cleanStr(r.bonus ?? r.Bonus ?? r.stat, '-', 64);
+      const count = Math.max(1, Math.floor(toFiniteNumber(r.count ?? r.qty ?? r.amount) ?? 1));
+      const key = `${name.toLowerCase()}|${slot.toLowerCase()}|${tier.toLowerCase()}`;
+      const existing = equipMap.get(key);
+      if (existing) {
+        existing.count += count;
+      } else {
+        equipMap.set(key, {
+          id: cleanStr(r.id, `eq-${sha256Hex(key).slice(0, 10)}`, 48),
+          name,
+          slot,
+          tier,
+          bonus,
+          count,
+        });
+      }
+    }
+  }
+
+  const fruits =
+    fruitsMap.size > 0
+      ? Array.from(fruitsMap.values()).slice(0, MAX_BACKPACK_ITEMS_PER_CAT)
+      : deriveFruitsFromSummary(fruitSummary);
+
+  return {
+    pets: Array.from(petsMap.values()).slice(0, MAX_BACKPACK_ITEMS_PER_CAT),
+    eggs: Array.from(eggsMap.values()).slice(0, MAX_BACKPACK_ITEMS_PER_CAT),
+    fruits,
+    equipment: Array.from(equipMap.values()).slice(0, MAX_BACKPACK_ITEMS_PER_CAT),
+    updatedAt: now,
+  };
+}
+
+function normalizeRecentLootList(raw: unknown, now: number): RecentLootItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: RecentLootItem[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_RECENT_LOOT; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const catRaw = String(r.category ?? 'fruits').toLowerCase();
+    const category: RecentLootItem['category'] =
+      catRaw === 'pets' || catRaw === 'eggs' || catRaw === 'equipment' ? catRaw : 'fruits';
+    const itemName = cleanStr(r.itemName ?? r.name, 'Item');
+    const detail = cleanStr(r.detail, '-', 80);
+    const quantity = Math.max(1, Math.floor(toFiniteNumber(r.quantity ?? r.qty ?? r.count) ?? 1));
+    const tsRaw = toFiniteNumber(r.obtainedAt ?? r.ts);
+    const obtainedAt = tsRaw !== null ? (tsRaw < 1e12 ? tsRaw * 1000 : tsRaw) : now;
+    out.push({
+      id: cleanStr(r.id, `loot-${obtainedAt}-${i}`, 64),
+      category,
+      itemName,
+      detail,
+      quantity,
+      obtainedAt,
+    });
+  }
+  return out;
+}
+
+function diffBackpackLoot(
+  prev: AccountBackpack | undefined,
+  next: AccountBackpack | undefined,
+  now: number
+): RecentLootItem[] {
+  if (!prev || !next) return [];
+  const gained: RecentLootItem[] = [];
+
+  const prevPetCounts = new Map(prev.pets.map((p) => [`${p.name}|${p.mutation}|${p.level}`, p.count]));
+  for (const p of next.pets) {
+    const oldCount = prevPetCounts.get(`${p.name}|${p.mutation}|${p.level}`) || 0;
+    if (p.count > oldCount) {
+      gained.push({
+        id: `loot-pet-${now}-${gained.length}`,
+        category: 'pets',
+        itemName: p.name,
+        detail: `${p.rarity} • ${p.mutation} Lv.${p.level}`,
+        quantity: p.count - oldCount,
+        obtainedAt: now,
+      });
+    }
+  }
+
+  const prevEggCounts = new Map(prev.eggs.map((e) => [`${e.name}|${e.rarity}`, e.count]));
+  for (const e of next.eggs) {
+    const oldCount = prevEggCounts.get(`${e.name}|${e.rarity}`) || 0;
+    if (e.count > oldCount) {
+      gained.push({
+        id: `loot-egg-${now}-${gained.length}`,
+        category: 'eggs',
+        itemName: e.name,
+        detail: `${e.rarity} Tier`,
+        quantity: e.count - oldCount,
+        obtainedAt: now,
+      });
+    }
+  }
+
+  const prevFruitCounts = new Map(
+    prev.fruits.map((f) => [`${f.name}|${f.mutation}|${f.sizePercent}`, f.count])
+  );
+  for (const f of next.fruits) {
+    const oldCount = prevFruitCounts.get(`${f.name}|${f.mutation}|${f.sizePercent}`) || 0;
+    if (f.count > oldCount) {
+      gained.push({
+        id: `loot-fruit-${now}-${gained.length}`,
+        category: 'fruits',
+        itemName: f.name,
+        detail: f.sizePercent >= 100 ? `${f.mutation} • Giant ${f.sizePercent}%` : f.mutation,
+        quantity: f.count - oldCount,
+        obtainedAt: now,
+      });
+    }
+  }
+
+  const prevEquipCounts = new Map(
+    prev.equipment.map((eq) => [`${eq.name}|${eq.slot}|${eq.tier}`, eq.count])
+  );
+  for (const eq of next.equipment) {
+    const oldCount = prevEquipCounts.get(`${eq.name}|${eq.slot}|${eq.tier}`) || 0;
+    if (eq.count > oldCount) {
+      gained.push({
+        id: `loot-eq-${now}-${gained.length}`,
+        category: 'equipment',
+        itemName: eq.name,
+        detail: `${eq.slot} • ${eq.tier}`,
+        quantity: eq.count - oldCount,
+        obtainedAt: now,
+      });
+    }
+  }
+
+  return gained.slice(0, MAX_RECENT_LOOT);
 }
 
 export function getLanAddresses(): string[] {
@@ -746,7 +1032,10 @@ function buildMarketEntries(
   return created;
 }
 
-export async function handleReport(body: unknown): Promise<void> {
+export async function handleReport(
+  body: unknown,
+  opts?: { headerKey?: string | null }
+): Promise<void> {
   if (!body || typeof body !== 'object') {
     throw new Error('Body harus berupa object JSON');
   }
@@ -861,9 +1150,23 @@ export async function handleReport(body: unknown): Promise<void> {
       incomingStats.TimePoints = incomingStats.points;
     } else if (incomingStats.TimePoints === undefined && incomingStats.pCoin !== undefined) {
       incomingStats.TimePoints = incomingStats.pCoin;
+    } else if (incomingStats.TimePoints === undefined && incomingStats.PCoin !== undefined) {
+      incomingStats.TimePoints = incomingStats.PCoin;
+    } else if (incomingStats.TimePoints === undefined && incomingStats['P Coin'] !== undefined) {
+      incomingStats.TimePoints = incomingStats['P Coin'];
     }
     if (incomingStats.Chocolate === undefined && incomingStats.chocolate !== undefined) {
       incomingStats.Chocolate = incomingStats.chocolate;
+    }
+    if (incomingStats.Cash === undefined && incomingStats.cash !== undefined) {
+      incomingStats.Cash = incomingStats.cash;
+    } else if (incomingStats.Cash === undefined && incomingStats.Money !== undefined) {
+      incomingStats.Cash = incomingStats.Money;
+    }
+    if (incomingStats.Power === undefined && incomingStats.power !== undefined) {
+      incomingStats.Power = incomingStats.power;
+    } else if (incomingStats.Power === undefined && incomingStats.Force !== undefined) {
+      incomingStats.Power = incomingStats.Force;
     }
 
     const sessionStart =
@@ -876,7 +1179,16 @@ export async function handleReport(body: unknown): Promise<void> {
     let statChanged = false;
 
     for (const [k, rawVal] of Object.entries(incomingStats)) {
-      if (k === 'points' || k === 'pCoin' || k === 'chocolate') {
+      if (
+        k === 'points' ||
+        k === 'pCoin' ||
+        k === 'PCoin' ||
+        k === 'P Coin' ||
+        k === 'chocolate' ||
+        k === 'cash' ||
+        k === 'Money' ||
+        k === 'power'
+      ) {
         continue;
       }
       const numVal = toFiniteNumber(rawVal);
@@ -962,6 +1274,49 @@ export async function handleReport(body: unknown): Promise<void> {
     payload.fruitsInventory;
   const parsedInventory =
     rawFruitInventory !== undefined ? normalizeFruitInventory(rawFruitInventory, now) : null;
+  const effectiveFruitInventory = parsedInventory ?? (prev && prev.fruitInventory) ?? null;
+
+  const rawBackpack =
+    payload.backpack !== undefined
+      ? payload.backpack
+      : inventoryObj &&
+          ('pets' in inventoryObj ||
+            'eggs' in inventoryObj ||
+            'equipment' in inventoryObj ||
+            Array.isArray(inventoryObj.fruits))
+        ? inventoryObj
+        : undefined;
+  const parsedBackpack = normalizeAccountBackpack(rawBackpack, parsedInventory, now);
+  const nextBackpack = parsedBackpack ?? (prev && prev.backpack);
+
+  const explicitRecentLoot = normalizeRecentLootList(payload.recentLoot, now);
+  const autoDiffLoot = parsedBackpack ? diffBackpackLoot(prev?.backpack, parsedBackpack, now) : [];
+  const prevRecentLoot = Array.isArray(prev?.recentLoot) ? prev.recentLoot : [];
+  const nextRecentLoot =
+    explicitRecentLoot ??
+    (autoDiffLoot.length > 0
+      ? [...autoDiffLoot, ...prevRecentLoot].slice(0, MAX_RECENT_LOOT)
+      : prevRecentLoot);
+
+  const rawLicenseKey = normalizeKey(
+    String(
+      payload.licenseKey ??
+        payload.key ??
+        opts?.headerKey ??
+        ''
+    )
+  );
+  let ownerKeyHash = (prev && prev.ownerKeyHash) || null;
+  let ownerDiscordId = (prev && prev.ownerDiscordId) || null;
+  if (rawLicenseKey) {
+    const keyRec = await getKeyRecord(rawLicenseKey).catch(() => null);
+    if (keyRec && !keyRec.revoked) {
+      ownerKeyHash = sha256Hex(keyRec.key);
+      if (keyRec.ownerDiscordId) {
+        ownerDiscordId = keyRec.ownerDiscordId;
+      }
+    }
+  }
 
   const uptimeSec = toFiniteNumber(payload.uptimeSec);
   const fpsCap = toFiniteNumber(payload.fpsCap);
@@ -1028,7 +1383,11 @@ export async function handleReport(body: unknown): Promise<void> {
           ? lastTradeAtPayload * 1000
           : lastTradeAtPayload
         : (prev && prev.lastTradeAt) || null,
-    fruitInventory: parsedInventory ?? (prev && prev.fruitInventory),
+    fruitInventory: effectiveFruitInventory ?? undefined,
+    backpack: nextBackpack,
+    recentLoot: nextRecentLoot,
+    ownerDiscordId,
+    ownerKeyHash,
     marketSummary: parsedMarketSummary ?? (prev && prev.marketSummary),
     stats: nextStats,
     history,
