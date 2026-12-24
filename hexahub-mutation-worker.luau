@@ -1026,7 +1026,7 @@ local function publishToDashboard(signals: { MutationSignal }): (boolean, string
 	return false, state.lastPushStatus
 end
 
--- Publish 3: Optional Discord Webhook
+-- Publish 3: Optional Discord Webhook (Bot relay first for native Join Game button, webhook fallback)
 local function sendDiscordWebhook(signals: { MutationSignal })
 	if not state.webhookEnabled or #signals == 0 or type(fnRequest) ~= "function" then
 		return
@@ -1037,6 +1037,46 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 	end
 	local placeIdStr = tostring(game.PlaceId)
 	local jobIdStr = tostring(game.JobId or "")
+	local titleStr = ("Mutation Found (%d)"):format(#signals)
+	local descStr = formatSignals(signals)
+
+	-- 1) Preferred: Bot-backed Dashboard relay (always renders a native Discord Join Game button)
+	local baseDash = trimStr(state.dashboardUrl)
+	if baseDash == "" then
+		baseDash = DEFAULT_DASHBOARD_URL
+	end
+	baseDash = (string.gsub(baseDash, "/+$", ""))
+	baseDash = (string.gsub(baseDash, "/active$", ""))
+	baseDash = (string.gsub(baseDash, "/ack$", ""))
+	baseDash = (string.gsub(baseDash, "/discord$", ""))
+	baseDash = (string.gsub(baseDash, "/+$", ""))
+	local relayUrl = baseDash .. "/discord"
+	local relayHeaders: { [string]: string } = { ["Content-Type"] = "application/json" }
+	if state.workerSecret ~= "" then
+		relayHeaders["X-Worker-Secret"] = state.workerSecret
+	end
+	local okRelay, relayRes = pcall(fnRequest, {
+		Url = relayUrl,
+		Method = "POST",
+		Headers = relayHeaders,
+		Body = HttpService:JSONEncode({
+			webhookUrl = url,
+			title = titleStr,
+			description = descStr,
+			worker = player.Name,
+			placeId = game.PlaceId,
+			jobId = jobIdStr,
+			color = 5763719,
+		}),
+	})
+	if okRelay and type(relayRes) == "table" then
+		local rCode = tonumber(relayRes.StatusCode or relayRes.status_code or relayRes.Status) or 0
+		if rCode >= 200 and rCode < 300 then
+			return
+		end
+	end
+
+	-- 2) Fallback: Direct Discord webhook POST (with_components=true + clickable embed link)
 	local joinUrl = if jobIdStr ~= ""
 		then ("https://hexablox-dashboard.vercel.app/join?placeId=%s&jobId=%s"):format(placeIdStr, HttpService:UrlEncode(jobIdStr))
 		else ("https://hexablox-dashboard.vercel.app/join?placeId=%s"):format(placeIdStr)
@@ -1047,8 +1087,8 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 		username = "HexaHub Mutation Worker",
 		embeds = {
 			{
-				title = ("Mutation Found (%d)"):format(#signals),
-				description = formatSignals(signals),
+				title = titleStr,
+				description = descStr,
 				color = 5763719,
 				fields = {
 					{ name = "Worker", value = player.Name, inline = true },
