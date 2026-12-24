@@ -331,6 +331,17 @@ export function buildVipShopDiscordPayload(
           },
         ],
       },
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 3,
+            custom_id: 'vip_buy_now',
+            label: 'Buy Now',
+          },
+        ],
+      },
     ],
   };
 }
