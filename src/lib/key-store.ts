@@ -23,6 +23,9 @@ const REDIS_SID_PREFIX = 'hxkey:sid:';
 const REDIS_RL_PREFIX = 'hxkey:rl:';
 const REDIS_STATS_KEY = 'hxkey:stats';
 const REDIS_LAST_POSTBACK_KEY = 'hxkey:last_postback';
+const REDIS_HWID_RESET_CD_PREFIX = 'hxkey:hwid_reset_cd:';
+
+export const HWID_RESET_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 1 day
 
 const LOCAL_FILE_PATH = path.join(process.cwd(), 'keys-data.json');
 const CHALLENGE_TTL_MS = 30 * 60 * 1000; // 30 min
@@ -34,6 +37,7 @@ const MAX_STORED_USERS_PER_KEY = 50;
 interface LocalKeyDb {
   keys: Record<string, LicenseKeyRecord>;
   challenges: Record<string, KeyChallengeRecord>;
+  hwidResetCooldowns?: Record<string, number>;
   stats: {
     totalClaims: number;
     totalVerifications: number;
@@ -145,6 +149,10 @@ async function readLocalDb(): Promise<LocalKeyDb> {
       keys: parsed.keys && typeof parsed.keys === 'object' ? parsed.keys : {},
       challenges:
         parsed.challenges && typeof parsed.challenges === 'object' ? parsed.challenges : {},
+      hwidResetCooldowns:
+        parsed.hwidResetCooldowns && typeof parsed.hwidResetCooldowns === 'object'
+          ? parsed.hwidResetCooldowns
+          : {},
       stats: {
         totalClaims: Number(parsed.stats?.totalClaims || 0),
         totalVerifications: Number(parsed.stats?.totalVerifications || 0),
@@ -782,6 +790,7 @@ export async function createLicenseKey(opts: {
   note?: string;
   bindHwid?: boolean;
   source: 'lootlabs' | 'admin' | 'dev' | 'sociabuzz';
+  ownerDiscordId?: string | null;
 }): Promise<LicenseKeyRecord> {
   const prefix = opts.kind === 'vip' ? 'PREM' : 'HX2';
   let key = generateKeyString(prefix);
@@ -792,6 +801,7 @@ export async function createLicenseKey(opts: {
   }
   const now = Date.now();
   const expiresAt = opts.ttlHours === null ? null : now + Math.round(opts.ttlHours * 3600 * 1000);
+  const ownerDiscordId = opts.ownerDiscordId ? String(opts.ownerDiscordId).trim().slice(0, 40) : null;
   const rec: LicenseKeyRecord = {
     key,
     kind: opts.kind,
@@ -801,6 +811,7 @@ export async function createLicenseKey(opts: {
     note: (opts.note || '').trim().slice(0, 120),
     bindHwid: opts.bindHwid ?? true,
     hwidHash: null,
+    ownerDiscordId,
     lastUsedAt: null,
     useCount: 0,
     lastUsername: null,
@@ -1593,6 +1604,184 @@ export async function redeemLicenseKey(opts: {
     username: opts.username,
     userId: opts.userId,
   });
+}
+
+export function maskKeyCode(key: string): string {
+  const norm = normalizeKey(key);
+  const parts = norm.split('-');
+  if (parts.length >= 3) {
+    return `${parts[0]}-****-${parts[parts.length - 1]}`;
+  }
+  if (norm.length <= 8) return norm;
+  return `${norm.slice(0, 4)}-****-${norm.slice(-4)}`;
+}
+
+export async function getDiscordHwidResetCooldown(discordUserId: string): Promise<{
+  onCooldown: boolean;
+  lastResetAt: number | null;
+  nextResetAt: number | null;
+  remainingMs: number;
+}> {
+  const cleanId = String(discordUserId || '').trim().slice(0, 40);
+  if (!cleanId) {
+    return { onCooldown: false, lastResetAt: null, nextResetAt: null, remainingMs: 0 };
+  }
+
+  let lastResetAt: number | null = null;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      'SELECT val FROM hx_meta WHERE k = $1 LIMIT 1',
+      [`hwid_reset_cd:${cleanId}`]
+    )) as Array<{ val: string }>;
+    if (rows.length > 0) {
+      const n = Number(rows[0].val);
+      if (Number.isFinite(n) && n > 0) lastResetAt = n;
+    }
+  } else if (isRedisConfigured()) {
+    const raw = await redisCommand<string | null>(['GET', `${REDIS_HWID_RESET_CD_PREFIX}${cleanId}`]);
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) lastResetAt = n;
+    }
+  } else {
+    const db = await readLocalDb();
+    const n = Number(db.hwidResetCooldowns?.[cleanId] || 0);
+    if (Number.isFinite(n) && n > 0) lastResetAt = n;
+  }
+
+  if (!lastResetAt) {
+    return { onCooldown: false, lastResetAt: null, nextResetAt: null, remainingMs: 0 };
+  }
+  const now = Date.now();
+  const nextResetAt = lastResetAt + HWID_RESET_COOLDOWN_MS;
+  const remainingMs = Math.max(0, nextResetAt - now);
+  return {
+    onCooldown: remainingMs > 0,
+    lastResetAt,
+    nextResetAt: remainingMs > 0 ? nextResetAt : null,
+    remainingMs,
+  };
+}
+
+export async function setDiscordHwidResetCooldown(discordUserId: string, atMs: number): Promise<void> {
+  const cleanId = String(discordUserId || '').trim().slice(0, 40);
+  if (!cleanId) return;
+  const ts = Math.round(Number(atMs) || Date.now());
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_meta (k, val) VALUES ($1, $2)
+       ON CONFLICT (k) DO UPDATE SET val = EXCLUDED.val`,
+      [`hwid_reset_cd:${cleanId}`, String(ts)]
+    );
+    return;
+  }
+  if (isRedisConfigured()) {
+    await redisCommand([
+      'SET',
+      `${REDIS_HWID_RESET_CD_PREFIX}${cleanId}`,
+      String(ts),
+      'EX',
+      Math.floor(HWID_RESET_COOLDOWN_MS / 1000),
+    ]);
+    return;
+  }
+  const db = await readLocalDb();
+  if (!db.hwidResetCooldowns) db.hwidResetCooldowns = {};
+  db.hwidResetCooldowns[cleanId] = ts;
+  await writeLocalDb(db);
+}
+
+export async function resetPremiumKeyHwidSelfService(opts: {
+  key: string;
+  discordUserId: string;
+  discordUsername?: string;
+}): Promise<{
+  ok: boolean;
+  reason?:
+    | 'missing_fields'
+    | 'not_found'
+    | 'not_premium'
+    | 'revoked'
+    | 'expired'
+    | 'key_owned_by_other'
+    | 'cooldown'
+    | 'not_bound';
+  keyMasked?: string;
+  nextResetAt?: number | null;
+  remainingMs?: number;
+  resetCount?: number;
+}> {
+  const cleanUserId = String(opts.discordUserId || '').trim().slice(0, 40);
+  const cleanKey = normalizeKey(opts.key || '');
+  if (!cleanUserId || !cleanKey) {
+    return { ok: false, reason: 'missing_fields' };
+  }
+
+  const userCd = await getDiscordHwidResetCooldown(cleanUserId);
+  if (userCd.onCooldown) {
+    return {
+      ok: false,
+      reason: 'cooldown',
+      nextResetAt: userCd.nextResetAt,
+      remainingMs: userCd.remainingMs,
+    };
+  }
+
+  const rec = await getKeyRecord(cleanKey);
+  if (!rec) {
+    return { ok: false, reason: 'not_found' };
+  }
+  if (rec.kind !== 'vip') {
+    return { ok: false, reason: 'not_premium' };
+  }
+  if (rec.revoked) {
+    return { ok: false, reason: 'revoked' };
+  }
+  const now = Date.now();
+  if (rec.expiresAt !== null && now > rec.expiresAt) {
+    return { ok: false, reason: 'expired' };
+  }
+  if (rec.ownerDiscordId && rec.ownerDiscordId !== cleanUserId) {
+    return { ok: false, reason: 'key_owned_by_other' };
+  }
+  if (rec.lastHwidResetAt && now - rec.lastHwidResetAt < HWID_RESET_COOLDOWN_MS) {
+    const nextResetAt = rec.lastHwidResetAt + HWID_RESET_COOLDOWN_MS;
+    return {
+      ok: false,
+      reason: 'cooldown',
+      nextResetAt,
+      remainingMs: Math.max(0, nextResetAt - now),
+    };
+  }
+  if (!rec.hwidHash && !rec.hwidHashGlobal && !rec.clientIdHash) {
+    return { ok: false, reason: 'not_bound' };
+  }
+
+  await removeKeyHwidIndex(rec);
+  rec.hwidHash = null;
+  rec.hwidHashGlobal = null;
+  rec.clientIdHash = null;
+  rec.hwidDisplay = null;
+  rec.hwidSource = null;
+  rec.hwidBoundAt = null;
+  rec.hwidMismatchCount = 0;
+  rec.lastMismatch = null;
+  rec.lastHwidResetAt = now;
+  rec.hwidResetCount = (rec.hwidResetCount || 0) + 1;
+  rec.ownerDiscordId = rec.ownerDiscordId || cleanUserId;
+
+  await saveKeyRecord(rec);
+  await setDiscordHwidResetCooldown(cleanUserId, now);
+
+  return {
+    ok: true,
+    keyMasked: maskKeyCode(rec.key),
+    nextResetAt: now + HWID_RESET_COOLDOWN_MS,
+    remainingMs: HWID_RESET_COOLDOWN_MS,
+    resetCount: rec.hwidResetCount,
+  };
 }
 
 export function formatPublicKey(rec: LicenseKeyRecord): PublicKeyView {

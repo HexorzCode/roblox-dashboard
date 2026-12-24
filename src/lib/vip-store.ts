@@ -719,6 +719,7 @@ export async function fulfillVipOrder(opts: {
     note,
     bindHwid: true,
     source: isTest ? 'dev' : 'sociabuzz',
+    ownerDiscordId: order.discordUserId || null,
   });
 
   order.status = 'paid';
@@ -766,6 +767,7 @@ export async function confirmVipOrderManually(opts: {
     note,
     bindHwid: true,
     source: 'sociabuzz',
+    ownerDiscordId: order.discordUserId || null,
   });
 
   const orderCurrency = order.currency || 'IDR';

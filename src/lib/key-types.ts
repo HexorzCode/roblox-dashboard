@@ -52,6 +52,9 @@ export interface LicenseKeyRecord {
   hwidBoundAt?: number | null;
   hwidMismatchCount?: number;
   lastMismatch?: HwidMismatchInfo | null;
+  lastHwidResetAt?: number | null;
+  hwidResetCount?: number;
+  ownerDiscordId?: string | null;
   lastUsedAt: number | null;
   useCount: number;
   lastUsername: string | null;
