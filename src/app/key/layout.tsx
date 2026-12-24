@@ -5,14 +5,5 @@ export default function KeySystemPublicLayout({
 }: Readonly<{
   children: ReactNode;
 }>) {
-  return (
-    <>
-      <script
-        data-cfasync="false"
-        src="//dcbbwymp1bhlf.cloudfront.net/?wbbcd=1742103"
-        async
-      />
-      {children}
-    </>
-  );
+  return <>{children}</>;
 }
