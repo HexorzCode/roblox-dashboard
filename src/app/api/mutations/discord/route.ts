@@ -86,7 +86,6 @@ export async function POST(req: Request) {
     channelId?: string;
     title?: string;
     description?: string;
-    worker?: string;
     placeId?: number | string;
     jobId?: string;
     color?: number;
@@ -101,7 +100,6 @@ export async function POST(req: Request) {
   const explicitChannelId = String(body.channelId || '').trim();
   const title = String(body.title || 'Mutation Found').trim().slice(0, 256);
   const description = String(body.description || '').trim().slice(0, 4000);
-  const worker = String(body.worker || 'worker').trim().slice(0, 64) || 'worker';
   const placeIdDigits = String(body.placeId || '86473586185495').replace(/\D+/g, '') || '86473586185495';
   const jobId = String(body.jobId || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 128);
   const colorRaw = Number(body.color);
@@ -144,7 +142,6 @@ export async function POST(req: Request) {
             description,
             color,
             fields: [
-              { name: 'Worker', value: worker, inline: true },
               { name: 'PlaceId', value: placeIdDigits, inline: true },
               {
                 name: 'JobId',
@@ -181,7 +178,6 @@ export async function POST(req: Request) {
           description,
           color,
           fields: [
-            { name: 'Worker', value: worker, inline: true },
             { name: 'PlaceId', value: placeIdDigits, inline: true },
             { name: 'JobId', value: jobFieldValue, inline: false },
           ],

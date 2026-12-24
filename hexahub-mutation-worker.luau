@@ -1063,7 +1063,6 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 			webhookUrl = url,
 			title = titleStr,
 			description = descStr,
-			worker = player.Name,
 			placeId = game.PlaceId,
 			jobId = jobIdStr,
 			color = 5763719,
@@ -1091,7 +1090,6 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 				description = descStr,
 				color = 5763719,
 				fields = {
-					{ name = "Worker", value = player.Name, inline = true },
 					{ name = "PlaceId", value = placeIdStr, inline = true },
 					{ name = "JobId", value = jobFieldValue, inline = false },
 				},
