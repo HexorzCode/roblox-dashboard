@@ -253,6 +253,109 @@ export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
   '30d': { ...PLAN_BASE['30d'], prices: DEFAULT_PLAN_PRICES['30d'] },
 };
 
+export interface VipDiscountConfig {
+  enabled: boolean;
+  label: string;
+  percent: number; // 0..90
+  plans: VipPlanId[];
+  startsAt: number | null;
+  expiresAt: number | null;
+  updatedAt: number;
+}
+
+export const DEFAULT_VIP_DISCOUNT: VipDiscountConfig = {
+  enabled: false,
+  label: 'Special Promo',
+  percent: 0,
+  plans: ['3d', '7d', '30d'],
+  startsAt: null,
+  expiresAt: null,
+  updatedAt: 0,
+};
+
+export function normalizeVipDiscount(raw: unknown): VipDiscountConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const enabled = src.enabled === true;
+  const label = String(src.label ?? 'Special Promo').trim().slice(0, 60) || 'Special Promo';
+  const rawPct = Number(src.percent);
+  const percent = Number.isFinite(rawPct) ? Math.min(90, Math.max(0, Math.round(rawPct))) : 0;
+  const validPlanIds = new Set<VipPlanId>(['3d', '7d', '30d']);
+  const plans: VipPlanId[] = Array.isArray(src.plans)
+    ? Array.from(
+        new Set(
+          src.plans
+            .map((p) => String(p || '').trim() as VipPlanId)
+            .filter((p) => validPlanIds.has(p))
+        )
+      )
+    : ['3d', '7d', '30d'];
+  const parseTs = (v: unknown): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+  };
+  return {
+    enabled: enabled && percent > 0 && plans.length > 0,
+    label,
+    percent,
+    plans: plans.length > 0 ? plans : ['3d', '7d', '30d'],
+    startsAt: parseTs(src.startsAt),
+    expiresAt: parseTs(src.expiresAt),
+    updatedAt: parseTs(src.updatedAt) || Date.now(),
+  };
+}
+
+export function isDiscountActiveForPlan(
+  discount: VipDiscountConfig | null | undefined,
+  planId: VipPlanId,
+  now: number = Date.now()
+): boolean {
+  if (!discount || !discount.enabled || discount.percent <= 0) return false;
+  if (!Array.isArray(discount.plans) || !discount.plans.includes(planId)) return false;
+  if (discount.startsAt && now < discount.startsAt) return false;
+  if (discount.expiresAt && now > discount.expiresAt) return false;
+  return true;
+}
+
+export function computeDiscountedPlanPrice(
+  planId: VipPlanId,
+  currency: VipCurrencyCode,
+  usdRates: Partial<Record<VipCurrencyCode, number>> = FALLBACK_USD_RATES,
+  discount?: VipDiscountConfig | null,
+  now: number = Date.now()
+): {
+  originalPrice: number;
+  finalPrice: number;
+  discountPercent: number;
+  discounted: boolean;
+} {
+  const originalPrice = computePlanPrice(planId, currency, usdRates);
+  if (!isDiscountActiveForPlan(discount, planId, now)) {
+    return {
+      originalPrice,
+      finalPrice: originalPrice,
+      discountPercent: 0,
+      discounted: false,
+    };
+  }
+  const pct = Math.min(90, Math.max(0, Math.round(discount!.percent)));
+  const mult = 1 - pct / 100;
+  let finalPrice: number;
+  if (currency === 'IDR') {
+    finalPrice = Math.max(1000, Math.round((originalPrice * mult) / 500) * 500);
+  } else if (currency === 'PHP' || currency === 'THB') {
+    finalPrice = Math.max(1, Math.round(originalPrice * mult));
+  } else {
+    finalPrice = Math.max(0.5, Math.round((originalPrice * mult + 1e-9) * 100) / 100);
+  }
+  return {
+    originalPrice,
+    finalPrice,
+    discountPercent: pct,
+    discounted: finalPrice < originalPrice,
+  };
+}
+
 export interface VipOrderRecord {
   orderCode: string;
   planId: VipPlanId;
@@ -261,6 +364,9 @@ export interface VipOrderRecord {
   ttlHours: number;
   currency?: VipCurrencyCode;
   regionLabel?: string;
+  originalAmount?: number;
+  discountPercent?: number;
+  discountLabel?: string | null;
   expectedAmount?: number;
   expectedFormatted?: string;
   exchangeRateFromUsd?: number;
@@ -300,6 +406,8 @@ const REDIS_AMOUNT_PREFIX = 'hxvip:amount:';
 const REDIS_ORDERS_SET = 'hxvip:orders';
 const REDIS_UNDELIVERED_SET = 'hxvip:undelivered';
 const REDIS_UNMATCHED_KEY = 'hxvip:unmatched';
+const REDIS_DISCOUNT_KEY = 'hxvip:discount';
+const PG_DISCOUNT_META_KEY = 'vip_discount_config';
 const ORDER_TTL_MS = 24 * 60 * 60 * 1000; // 24h to pay
 const LOCAL_VIP_FILE = path.join(process.cwd(), 'vip-orders.json');
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -307,6 +415,7 @@ const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 interface LocalVipDb {
   orders: Record<string, VipOrderRecord>;
   unmatched: UnmatchedWebhookRecord[];
+  discount?: VipDiscountConfig;
 }
 
 export function getSociabuzzUrl(): string {
@@ -374,6 +483,7 @@ async function readLocalVipDb(): Promise<LocalVipDb> {
     return {
       orders: parsed.orders && typeof parsed.orders === 'object' ? parsed.orders : {},
       unmatched: Array.isArray(parsed.unmatched) ? parsed.unmatched : [],
+      discount: parsed.discount ? normalizeVipDiscount(parsed.discount) : undefined,
     };
   } catch {
     return { orders: {}, unmatched: [] };
@@ -523,6 +633,105 @@ async function reserveUniqueAmount(baseAmountIdr: number): Promise<{ amountIdr: 
   return { amountIdr: baseAmountIdr + uniqueCode, uniqueCode };
 }
 
+export async function getVipDiscount(): Promise<VipDiscountConfig> {
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query('SELECT val FROM hx_meta WHERE k = $1 LIMIT 1', [
+      PG_DISCOUNT_META_KEY,
+    ])) as Array<{ val: string }>;
+    if (rows.length > 0 && rows[0].val) {
+      try {
+        return normalizeVipDiscount(JSON.parse(rows[0].val));
+      } catch {
+        return { ...DEFAULT_VIP_DISCOUNT };
+      }
+    }
+    return { ...DEFAULT_VIP_DISCOUNT };
+  }
+  if (isRedisConfigured()) {
+    const raw = await redisCommand<string | null>(['GET', REDIS_DISCOUNT_KEY]);
+    if (raw) {
+      try {
+        return normalizeVipDiscount(JSON.parse(raw));
+      } catch {
+        return { ...DEFAULT_VIP_DISCOUNT };
+      }
+    }
+    return { ...DEFAULT_VIP_DISCOUNT };
+  }
+  const db = await readLocalVipDb();
+  return db.discount ? normalizeVipDiscount(db.discount) : { ...DEFAULT_VIP_DISCOUNT };
+}
+
+export async function saveVipDiscount(input: Partial<VipDiscountConfig>): Promise<VipDiscountConfig> {
+  const cfg = normalizeVipDiscount({ ...input, updatedAt: Date.now() });
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    await sql.query(
+      `INSERT INTO hx_meta (k, val) VALUES ($1, $2)
+       ON CONFLICT (k) DO UPDATE SET val = EXCLUDED.val`,
+      [PG_DISCOUNT_META_KEY, JSON.stringify(cfg)]
+    );
+    return cfg;
+  }
+  if (isRedisConfigured()) {
+    await redisCommand(['SET', REDIS_DISCOUNT_KEY, JSON.stringify(cfg)]);
+    return cfg;
+  }
+  const db = await readLocalVipDb();
+  db.discount = cfg;
+  await writeLocalVipDb(db);
+  return cfg;
+}
+
+export async function listRecentVipOrders(limit = 50): Promise<VipOrderRecord[]> {
+  const safeLimit = Math.min(200, Math.max(1, Math.round(limit)));
+  const now = Date.now();
+  const markExpired = (rec: VipOrderRecord): VipOrderRecord => {
+    if (rec.status === 'pending' && now > rec.expiresAt) {
+      return { ...rec, status: 'expired' };
+    }
+    return rec;
+  };
+
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `SELECT data FROM hx_vip_orders ORDER BY created_at DESC LIMIT $1`,
+      [safeLimit]
+    )) as Array<{ data: unknown }>;
+    const out: VipOrderRecord[] = [];
+    for (const row of rows) {
+      const parsed = parseJsonRow<VipOrderRecord>(row.data);
+      if (parsed) out.push(markExpired(parsed));
+    }
+    return out;
+  }
+  if (isRedisConfigured()) {
+    const codes = (await redisCommand<string[]>(['SMEMBERS', REDIS_ORDERS_SET])) || [];
+    if (codes.length === 0) return [];
+    const raws = await redisPipeline<string | null>(
+      codes.map((c) => ['GET', `${REDIS_ORDER_PREFIX}${normalizeOrderCode(c)}`])
+    );
+    const out: VipOrderRecord[] = [];
+    for (const raw of raws) {
+      if (!raw) continue;
+      try {
+        out.push(markExpired(JSON.parse(raw) as VipOrderRecord));
+      } catch {
+        // ignore corrupt entry
+      }
+    }
+    out.sort((a, b) => b.createdAt - a.createdAt);
+    return out.slice(0, safeLimit);
+  }
+  const db = await readLocalVipDb();
+  return Object.values(db.orders)
+    .map(markExpired)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, safeLimit);
+}
+
 export async function createVipOrder(opts: {
   planId: VipPlanId;
   discordUserId: string;
@@ -544,20 +753,23 @@ export async function createVipOrder(opts: {
     code = generateOrderCode();
   }
 
-  let amountIdr = plan.amountIdr;
+  const [fx, discount] = await Promise.all([getLiveUsdRates(), getVipDiscount()]);
+  const idrPricing = computeDiscountedPlanPrice(plan.id, 'IDR', fx.rates, discount);
+  const curPricing = computeDiscountedPlanPrice(plan.id, currency, fx.rates, discount);
+
+  let amountIdr = idrPricing.finalPrice;
   let uniqueCode = 0;
-  let expectedAmount = plan.amountIdr;
+  let expectedAmount = idrPricing.finalPrice;
   let exchangeRateFromUsd: number | undefined;
 
   if (currency === 'IDR') {
-    const reserved = await reserveUniqueAmount(plan.amountIdr);
+    const reserved = await reserveUniqueAmount(idrPricing.finalPrice);
     amountIdr = reserved.amountIdr;
     uniqueCode = reserved.uniqueCode;
     expectedAmount = amountIdr;
   } else {
-    const { rates } = await getLiveUsdRates();
-    expectedAmount = computePlanPrice(plan.id, currency, rates);
-    exchangeRateFromUsd = rates[currency];
+    expectedAmount = curPricing.finalPrice;
+    exchangeRateFromUsd = fx.rates[currency];
   }
 
   const now = Date.now();
@@ -569,10 +781,13 @@ export async function createVipOrder(opts: {
     ttlHours: plan.ttlHours,
     currency,
     regionLabel: currencyCfg.label,
+    originalAmount: curPricing.discounted ? curPricing.originalPrice : undefined,
+    discountPercent: curPricing.discounted ? curPricing.discountPercent : undefined,
+    discountLabel: curPricing.discounted ? discount.label : null,
     expectedAmount,
     expectedFormatted: formatVipAmount(currency, expectedAmount),
     exchangeRateFromUsd,
-    baseAmountIdr: plan.amountIdr,
+    baseAmountIdr: idrPricing.finalPrice,
     amountIdr,
     uniqueCode,
     discordUserId: String(opts.discordUserId || '').trim().slice(0, 40),

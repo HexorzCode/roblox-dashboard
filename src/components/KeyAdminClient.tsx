@@ -2,8 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { KeyConfigStatus, KeyStats, PublicKeyView } from '@/lib/key-types';
+import AdminDiscountTab from './AdminDiscountTab';
+import AdminOrdersTab from './AdminOrdersTab';
+import AdminDiscordTab from './AdminDiscordTab';
 
 type FilterTab = 'all' | 'vip' | 'free' | 'expired' | 'revoked';
+type AdminSection = 'keys' | 'discounts' | 'orders' | 'discord';
 
 function fmtDate(ms: number | null): string {
   if (!ms) return '—';
@@ -45,8 +49,13 @@ export default function KeyAdminClient() {
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<{ msg: string; kind: 'ok' | 'err' } | null>(null);
 
+  const [section, setSection] = useState<AdminSection>('keys');
   const [filter, setFilter] = useState<FilterTab>('all');
   const [search, setSearch] = useState('');
+
+  const handleNotice = useCallback((msg: string, kind: 'ok' | 'err') => {
+    setNotice({ msg, kind });
+  }, []);
 
   // Generator form
   const [genKind, setGenKind] = useState<'vip' | 'free'>('vip');
@@ -371,6 +380,32 @@ export default function KeyAdminClient() {
         </div>
       )}
 
+      <nav className="kx-nav-tabs" aria-label="Admin sections">
+        {(
+          [
+            { id: 'keys', label: 'Keys & Generator' },
+            { id: 'discounts', label: 'Premium Discounts' },
+            { id: 'orders', label: 'VIP Orders' },
+            { id: 'discord', label: 'Discord Bot' },
+          ] as Array<{ id: AdminSection; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`kx-nav-tab ${section === tab.id ? 'active' : ''}`}
+            onClick={() => setSection(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
+      {section === 'discounts' && <AdminDiscountTab onNotice={handleNotice} />}
+      {section === 'orders' && <AdminOrdersTab onNotice={handleNotice} />}
+      {section === 'discord' && <AdminDiscordTab onNotice={handleNotice} />}
+
+      {section === 'keys' && (
+        <>
       {/* Stats */}
       <section className="kx-stats-grid">
         <div className="kx-stat-card">
@@ -768,6 +803,8 @@ export default function KeyAdminClient() {
           </table>
         </div>
       </section>
+        </>
+      )}
     </main>
   );
 }
