@@ -1850,22 +1850,22 @@ export async function linkVipKeyToDiscordId(opts: {
     return {
       ok: false,
       reason: 'missing_fields',
-      error: 'Masukkan kode Premium Key terlebih dahulu.',
+      error: 'Please enter a Premium Key.',
     };
   }
 
   const rec = await getKeyRecord(cleanKey);
   if (!rec) {
-    return { ok: false, reason: 'not_found', error: 'Premium Key tidak ditemukan.' };
+    return { ok: false, reason: 'not_found', error: 'Premium Key not found.' };
   }
   if (rec.kind !== 'vip') {
-    return { ok: false, reason: 'not_premium', error: 'Key ini bukan key Premium.' };
+    return { ok: false, reason: 'not_premium', error: 'This is not a Premium key.' };
   }
   if (rec.revoked) {
     return {
       ok: false,
       reason: 'revoked',
-      error: 'Key ini sudah dinonaktifkan (revoked).',
+      error: 'This key has been revoked.',
     };
   }
   const now = Date.now();
@@ -1873,14 +1873,14 @@ export async function linkVipKeyToDiscordId(opts: {
     return {
       ok: false,
       reason: 'expired',
-      error: 'Premium Key ini sudah kedaluwarsa.',
+      error: 'This Premium Key has expired.',
     };
   }
   if (rec.ownerDiscordId && rec.ownerDiscordId !== cleanUserId) {
     return {
       ok: false,
       reason: 'key_owned_by_other',
-      error: 'Premium Key ini sudah tertaut ke akun Discord lain.',
+      error: 'This Premium Key is already linked to another Discord account.',
     };
   }
 

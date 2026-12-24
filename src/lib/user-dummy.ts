@@ -150,19 +150,19 @@ export const DUMMY_DISCORD_PERSONAS: DummyDiscordPersona[] = [
     username: 'nabil_vip',
     displayName: 'Nabil (Premium)',
     avatarInitials: 'NV',
-    badge: 'Premium Aktif • Auto Key',
+    badge: 'Premium Active • Auto Key',
     description:
-      'Simulasi user Premium yang otomatis terbaca Premium Key-nya dari Discord dan punya akun Roblox online + item backpack.',
+      'Simulated Premium user whose key is auto-detected via Discord with online Roblox accounts and backpack items.',
   },
   {
     id: 'vip_unlinked',
     discordId: '220033004400550022',
     username: 'raka_buyer',
-    displayName: 'Raka (Belum Link Key)',
+    displayName: 'Raka (Unlinked Key)',
     avatarInitials: 'RB',
     badge: 'Test Link Key',
     description:
-      'Simulasi user yang login Discord tapi key belum tertaut otomatis. Cocok untuk tes fitur Link Premium Key (pakai VIP-DEMO-2026-KEY1).',
+      'Simulated user who signed in with Discord without an auto-linked key. Good for testing Link Premium Key (use VIP-DEMO-2026-KEY1).',
   },
   {
     id: 'free_user',
@@ -172,7 +172,7 @@ export const DUMMY_DISCORD_PERSONAS: DummyDiscordPersona[] = [
     avatarInitials: 'BF',
     badge: 'Free Key Only',
     description:
-      'Simulasi user yang hanya punya Free Key 12 jam sehingga tertahan di gerbang Premium.',
+      'Simulated user with only a 12-hour Free Key who sees the Premium access gate.',
   },
 ];
 
@@ -204,7 +204,7 @@ function resolveDummyKeySummary(
       source: 'admin',
       autoDetected: false,
       expiresAt: now + 30 * 24 * 3600 * 1000,
-      remainingLabel: '29 hari 23 jam',
+      remainingLabel: '29d 23h',
       boundSlotsUsed: 3,
       boundSlotsMax: 5,
     };
@@ -221,7 +221,7 @@ function resolveDummyKeySummary(
       source: 'sociabuzz',
       autoDetected: true,
       expiresAt: now + 24 * 24 * 3600 * 1000 + 6 * 3600 * 1000,
-      remainingLabel: '24 hari 6 jam',
+      remainingLabel: '24d 6h',
       boundSlotsUsed: 3,
       boundSlotsMax: 5,
     };
@@ -238,7 +238,7 @@ function resolveDummyKeySummary(
       source: 'lootlabs',
       autoDetected: true,
       expiresAt: now + 9 * 3600 * 1000,
-      remainingLabel: '9 jam 14 menit',
+      remainingLabel: '9h 14m',
       boundSlotsUsed: 1,
       boundSlotsMax: 1,
     };
@@ -253,7 +253,7 @@ function resolveDummyKeySummary(
     source: 'none',
     autoDetected: true,
     expiresAt: null,
-    remainingLabel: 'Tidak ada',
+    remainingLabel: 'None',
     boundSlotsUsed: 0,
     boundSlotsMax: 0,
   };

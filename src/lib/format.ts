@@ -10,6 +10,51 @@ export function formatNumber(n: number): string {
   return n.toLocaleString('id-ID');
 }
 
+const COMPACT_SUFFIXES = [
+  '',
+  'K',
+  'M',
+  'B',
+  'T',
+  'Qa',
+  'Qi',
+  'Sx',
+  'Sp',
+  'Oc',
+  'No',
+  'Dc',
+  'Ud',
+  'Dd',
+  'Td',
+  'Qad',
+  'Qid',
+  'Sxd',
+  'Spd',
+  'Ocd',
+  'Nod',
+  'Vg',
+  'Uvg',
+  'Dvg',
+];
+
+export function formatCompactNumber(n: number): string {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n === 0) return '0';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs < 10_000) {
+    return sign + Math.round(abs).toLocaleString('en-US');
+  }
+  const tier = Math.floor(Math.log10(abs) / 3);
+  if (tier >= COMPACT_SUFFIXES.length) {
+    return sign + abs.toExponential(2).replace('+', '');
+  }
+  const scaled = abs / 10 ** (tier * 3);
+  const formatted = scaled
+    .toFixed(scaled >= 100 ? 1 : 2)
+    .replace(/\.?0+$/, '');
+  return `${sign}${formatted}${COMPACT_SUFFIXES[tier]}`;
+}
+
 export function formatSigned(n: number): string {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '0';
   if (n > 0) return '+' + formatNumber(n);

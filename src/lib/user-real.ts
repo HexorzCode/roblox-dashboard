@@ -20,16 +20,16 @@ import type {
 import type { AccountRecord, FruitInventorySummary } from '@/types/dashboard';
 
 function formatRemainingTime(expiresAt: number | null, now: number): string {
-  if (expiresAt === null) return 'Permanen';
+  if (expiresAt === null) return 'Permanent';
   const diffMs = Math.max(0, expiresAt - now);
-  if (diffMs <= 0) return 'Kedaluwarsa';
+  if (diffMs <= 0) return 'Expired';
   const totalMin = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMin / (60 * 24));
   const hours = Math.floor((totalMin % (60 * 24)) / 60);
   const mins = totalMin % 60;
-  if (days > 0) return `${days} hari ${hours} jam`;
-  if (hours > 0) return `${hours} jam ${mins} menit`;
-  return `${Math.max(1, mins)} menit`;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${Math.max(1, mins)}m`;
 }
 
 function isKeyActive(rec: LicenseKeyRecord, now: number): boolean {
@@ -191,7 +191,7 @@ export async function buildRealUserDashboardData(
       source: 'none',
       autoDetected: true,
       expiresAt: null,
-      remainingLabel: 'Tidak ada',
+      remainingLabel: 'None',
       boundSlotsUsed: 0,
       boundSlotsMax: 0,
     };

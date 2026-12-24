@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { formatDuration, formatNumber } from '@/lib/format';
+import { formatCompactNumber, formatDuration } from '@/lib/format';
 import {
   DUMMY_DEMO_VIP_KEY,
   type DummyDiscordPersona,
@@ -21,14 +21,14 @@ interface UserDashboardClientProps {
 type BackpackTab = 'pets' | 'eggs' | 'fruits' | 'equipment';
 
 const OAUTH_ERROR_LABELS: Record<string, string> = {
-  oauth_not_configured: 'Discord OAuth2 belum dikonfigurasi di server (.env).',
-  discord_denied: 'Otorisasi Discord dibatalkan oleh pengguna.',
-  invalid_state: 'Sesi OAuth state tidak valid atau kedaluwarsa. Silakan coba login lagi.',
-  token_exchange_failed: 'Gagal menukar token OAuth dengan Discord.',
-  missing_access_token: 'Access token Discord tidak ditemukan.',
-  profile_fetch_failed: 'Gagal mengambil profil akun Discord.',
-  invalid_profile: 'Data profil Discord tidak valid.',
-  oauth_network_error: 'Koneksi ke server Discord gagal. Coba beberapa saat lagi.',
+  oauth_not_configured: 'Discord OAuth2 is not configured on the server (.env).',
+  discord_denied: 'Discord authorization was cancelled.',
+  invalid_state: 'OAuth session state is invalid or expired. Please sign in again.',
+  token_exchange_failed: 'Failed to exchange OAuth token with Discord.',
+  missing_access_token: 'Discord access token was not returned.',
+  profile_fetch_failed: 'Failed to fetch your Discord profile.',
+  invalid_profile: 'Invalid Discord profile data.',
+  oauth_network_error: 'Failed to reach Discord servers. Please try again shortly.',
 };
 
 function DiscordMark() {
@@ -40,10 +40,10 @@ function DiscordMark() {
 }
 
 function formatRelativeSec(sec: number): string {
-  if (sec < 60) return `${sec}d lalu`;
+  if (sec < 60) return `${sec}s ago`;
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m lalu`;
-  return `${Math.floor(min / 60)}j ${min % 60}m lalu`;
+  if (min < 60) return `${min}m ago`;
+  return `${Math.floor(min / 60)}h ${min % 60}m ago`;
 }
 
 export default function UserDashboardClient({
@@ -62,7 +62,7 @@ export default function UserDashboardClient({
   const [showDummyPicker, setShowDummyPicker] = useState(!oauthConfigured);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(
-    authErrorCode ? OAUTH_ERROR_LABELS[authErrorCode] || 'Login Discord gagal.' : null
+    authErrorCode ? OAUTH_ERROR_LABELS[authErrorCode] || 'Discord login failed.' : null
   );
 
   const [linkKeyInput, setLinkKeyInput] = useState('');
@@ -121,7 +121,7 @@ export default function UserDashboardClient({
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
-        setAuthError(data.error || 'Gagal login dummy Discord.');
+        setAuthError(data.error || 'Dummy Discord login failed.');
         return;
       }
       setAvatarUrl(null);
@@ -161,15 +161,15 @@ export default function UserDashboardClient({
       });
       const data = (await res.json()) as { ok?: boolean; error?: string; message?: string };
       if (!res.ok) {
-        setLinkNotice({ msg: data.error || 'Gagal menautkan key.', kind: 'err' });
+        setLinkNotice({ msg: data.error || 'Failed to link key.', kind: 'err' });
         return;
       }
-      setLinkNotice({ msg: data.message || 'Key ditautkan!', kind: 'ok' });
+      setLinkNotice({ msg: data.message || 'Key linked!', kind: 'ok' });
       setLinkKeyInput('');
       await fetchUserDashboard(tick);
     } catch (err) {
       setLinkNotice({
-        msg: err instanceof Error ? err.message : 'Gagal menghubungi server.',
+        msg: err instanceof Error ? err.message : 'Failed to reach server.',
         kind: 'err',
       });
     } finally {
@@ -217,9 +217,9 @@ export default function UserDashboardClient({
         <div className="ux-login-card">
           {!oauthConfigured && (
             <div className="ux-dummy-banner">
-              <span className="ux-pill ux-pill-amber">MODE DUMMY AKTIF</span>
+              <span className="ux-pill ux-pill-amber">DEMO MODE ACTIVE</span>
               <span>
-                Isi <code>DISCORD_CLIENT_ID</code> &amp; <code>DISCORD_CLIENT_SECRET</code> di <code>.env</code> untuk mengaktifkan Discord OAuth2 asli.
+                Set <code>DISCORD_CLIENT_ID</code> &amp; <code>DISCORD_CLIENT_SECRET</code> in <code>.env</code> to enable live Discord OAuth2.
               </span>
             </div>
           )}
@@ -229,7 +229,7 @@ export default function UserDashboardClient({
             <div>
               <h1 className="kx-title">HexaHub V2 — User Dashboard</h1>
               <p className="kx-subtitle">
-                Masuk dengan Discord untuk membaca Premium Key secara otomatis dan memantau akun online + backpack kamu.
+                Sign in with Discord to monitor your online farming accounts and backpack inventory.
               </p>
             </div>
           </div>
@@ -252,13 +252,13 @@ export default function UserDashboardClient({
                   style={{ width: '100%', marginBottom: showDummyPicker ? 12 : 0 }}
                   onClick={() => setShowDummyPicker((v) => !v)}
                 >
-                  {showDummyPicker ? 'Sembunyikan Simulasi Dummy' : 'Atau Gunakan Simulasi Dummy (Dev)'}
+                  {showDummyPicker ? 'Hide Demo Preview' : 'Or Use Demo Preview (Dev)'}
                 </button>
               )}
 
               {showDummyPicker && (
                 <>
-                  <div className="ux-persona-list" role="radiogroup" aria-label="Pilih akun dummy Discord">
+                  <div className="ux-persona-list" role="radiogroup" aria-label="Select demo Discord account">
                     {personas.map((p) => {
                       const active = selectedPersona === p.id;
                       return (
@@ -289,7 +289,7 @@ export default function UserDashboardClient({
                     onClick={() => void handleAuthorizeMock(selectedPersona)}
                   >
                     <DiscordMark />
-                    <span>{authLoading ? 'Menghubungkan...' : 'Authorize with Discord (Dummy)'}</span>
+                    <span>{authLoading ? 'Connecting...' : 'Authorize with Discord (Demo)'}</span>
                   </button>
                 </>
               )}
@@ -297,8 +297,8 @@ export default function UserDashboardClient({
           )}
 
           <div className="ux-login-footer">
-            <span>Butuh Free Key 12 jam?</span>
-            <a href="/key">Buka Halaman Get Key →</a>
+            <span>Need a free 12-hour key?</span>
+            <a href="/key">Open Get Key Page →</a>
           </div>
         </div>
       </main>
@@ -314,8 +314,8 @@ export default function UserDashboardClient({
         <div className="ux-gate-card">
           {dashboard.isDummy && (
             <div className="ux-dummy-banner">
-              <span className="ux-pill ux-pill-amber">MODE DUMMY</span>
-              <span>Simulasi pengecekan key otomatis setelah Authorize Discord</span>
+              <span className="ux-pill ux-pill-amber">DEMO MODE</span>
+              <span>Simulated automatic key check after Discord authorization</span>
             </div>
           )}
 
@@ -365,18 +365,18 @@ export default function UserDashboardClient({
               </div>
             </div>
             <button type="button" className="btn btn-ghost" onClick={handleLogout} disabled={authLoading}>
-              Ganti Akun / Logout
+              Switch Account / Logout
             </button>
           </div>
 
           <div className="ux-gate-status">
-            <h2>Akses Dashboard Khusus Akun Premium</h2>
+            <h2>Premium Account Required</h2>
             <p>
-              Sistem telah membaca status key untuk akun Discord kamu secara otomatis:
+              We checked the key and Discord role status for your account:
             </p>
             <div className="ux-key-check-box">
               <div>
-                <span className="ux-muted-sm">Status Key Terdeteksi</span>
+                <span className="ux-muted-sm">Detected Key Status</span>
                 <div className="ux-key-status-val">
                   {dashboard.keyInfo.hasKey ? (
                     <>
@@ -385,7 +385,7 @@ export default function UserDashboardClient({
                       <span className="ux-muted-sm">({dashboard.keyInfo.remainingLabel})</span>
                     </>
                   ) : (
-                    <span className="ux-pill ux-pill-red">BELUM ADA PREMIUM KEY TERTAUT</span>
+                    <span className="ux-pill ux-pill-red">NO PREMIUM KEY LINKED</span>
                   )}
                 </div>
               </div>
@@ -394,14 +394,14 @@ export default function UserDashboardClient({
 
           <form className="ux-link-form" onSubmit={handleLinkVipKey}>
             <label className="kx-field">
-              <span>Punya Premium Key manual? Tautkan ke akun Discord ini (1x saja)</span>
+              <span>Have a Premium Key? Link it to this Discord account once</span>
               <div className="ux-link-row">
                 <input
                   type="text"
                   className="kx-input mono"
                   value={linkKeyInput}
                   onChange={(e) => setLinkKeyInput(e.target.value)}
-                  placeholder={dashboard.isDummy ? `Contoh dummy: ${DUMMY_DEMO_VIP_KEY}` : 'Masukkan Premium Key (misal PREM-XXXX-...)'}
+                  placeholder={dashboard.isDummy ? `Demo key: ${DUMMY_DEMO_VIP_KEY}` : 'Enter Premium Key (e.g. PREM-XXXX-...)'}
                   required
                 />
                 {dashboard.isDummy && (
@@ -410,11 +410,11 @@ export default function UserDashboardClient({
                     className="btn btn-ghost"
                     onClick={() => setLinkKeyInput(DUMMY_DEMO_VIP_KEY)}
                   >
-                    Isi Demo Key
+                    Fill Demo Key
                   </button>
                 )}
                 <button type="submit" className="btn btn-primary" disabled={linkLoading}>
-                  {linkLoading ? 'Memeriksa...' : 'Link Premium Key'}
+                  {linkLoading ? 'Checking...' : 'Link Premium Key'}
                 </button>
               </div>
             </label>
@@ -427,7 +427,7 @@ export default function UserDashboardClient({
 
           <div className="ux-gate-actions">
             <a href="/key" className="btn btn-ghost">
-              Ambil Free Key (/key)
+              Get Free Key (/key)
             </a>
             {dashboard.isDummy && (
               <button
@@ -436,7 +436,7 @@ export default function UserDashboardClient({
                 onClick={() => void handleAuthorizeMock('vip_active')}
                 disabled={authLoading}
               >
-                Simulasi Akun Premium Aktif →
+                Preview Active Premium Account →
               </button>
             )}
           </div>
@@ -459,9 +459,9 @@ export default function UserDashboardClient({
     <div className="app-shell">
       {dashboard.isDummy && (
         <div className="ux-dummy-topbar-note">
-          <span className="ux-pill ux-pill-amber">PREVIEW DUMMY</span>
+          <span className="ux-pill ux-pill-amber">DEMO PREVIEW</span>
           <span>
-            Sesi ini menggunakan akun simulasi. Login dengan tombol Discord asli untuk melihat akun Roblox live milikmu.
+            This session uses simulated accounts. Sign in with Discord to view your live Roblox accounts.
           </span>
         </div>
       )}
@@ -498,7 +498,7 @@ export default function UserDashboardClient({
                       type="button"
                       className="ux-inline-toggle"
                       onClick={() => setShowFullKey((v) => !v)}
-                      title="Klik untuk lihat/sembunyikan key"
+                      title="Click to show/hide key"
                     >
                       {showFullKey ? keyInfo.keyFull : keyInfo.keyMasked}
                     </button>
@@ -549,9 +549,9 @@ export default function UserDashboardClient({
             onClick={() => void fetchUserDashboard(dashboard.isDummy ? tick + 1 : 0)}
           >
             {refreshing
-              ? 'Memperbarui...'
+              ? 'Refreshing...'
               : dashboard.isDummy
-                ? 'Simulasi Update Dummy (+Loot)'
+                ? 'Simulate Update (+Loot)'
                 : 'Refresh Live'}
           </button>
 
@@ -567,55 +567,63 @@ export default function UserDashboardClient({
       </header>
 
       {/* Account & Backpack Summary Strip */}
-      <section className="ux-key-strip" aria-label="Ringkasan Akun">
+      <section className="ux-key-strip" aria-label="Account Summary">
         <div className="ux-key-strip-item">
-          <span className="ux-muted-sm">Slot Akun Terpakai</span>
+          <span className="ux-muted-sm">Online Account</span>
           <strong className="mono">
-            {keyInfo.boundSlotsUsed} / {keyInfo.boundSlotsMax} Akun
+            {totals.onlineAccounts} / {totals.totalAccounts} Online
           </strong>
         </div>
         <div className="ux-key-strip-item">
-          <span className="ux-muted-sm">Total Item Backpack</span>
+          <span className="ux-muted-sm">Total Backpack Items</span>
           <strong className="mono">
-            {formatNumber(
+            {formatCompactNumber(
               totals.totalPets + totals.totalEggs + totals.totalFruits + totals.totalEquipment
             )}{' '}
-            item
+            items
           </strong>
         </div>
       </section>
 
       {/* 4 Main Currencies / Stats */}
-      <section className="ux-kpi-4" aria-label="Total Resource">
+      <section className="ux-kpi-4" aria-label="Total Resources">
         <article className="kpi-card kpi-purple">
           <span className="kpi-label">Total P Coin</span>
-          <div className="kpi-value mono">{formatNumber(totals.pCoin.current)}</div>
+          <div className="kpi-value mono" title={String(totals.pCoin.current)}>
+            {formatCompactNumber(totals.pCoin.current)}
+          </div>
           <span className="kpi-sub mono">
-            Sesi: +{formatNumber(totals.pCoin.sessionGain)} • Est. {formatNumber(totals.pCoin.ratePerHour)}/jam
+            Session: +{formatCompactNumber(totals.pCoin.sessionGain)} • Est. {formatCompactNumber(totals.pCoin.ratePerHour)}/hr
           </span>
         </article>
 
         <article className="kpi-card kpi-amber">
           <span className="kpi-label">Total Chocolate</span>
-          <div className="kpi-value mono">{formatNumber(totals.chocolate.current)}</div>
+          <div className="kpi-value mono" title={String(totals.chocolate.current)}>
+            {formatCompactNumber(totals.chocolate.current)}
+          </div>
           <span className="kpi-sub mono">
-            Sesi: +{formatNumber(totals.chocolate.sessionGain)} • Est. {formatNumber(totals.chocolate.ratePerHour)}/jam
+            Session: +{formatCompactNumber(totals.chocolate.sessionGain)} • Est. {formatCompactNumber(totals.chocolate.ratePerHour)}/hr
           </span>
         </article>
 
         <article className="kpi-card ux-kpi-green">
           <span className="kpi-label">Total Cash</span>
-          <div className="kpi-value mono">{formatNumber(totals.cash.current)}</div>
+          <div className="kpi-value mono" title={String(totals.cash.current)}>
+            {formatCompactNumber(totals.cash.current)}
+          </div>
           <span className="kpi-sub mono">
-            Sesi: +{formatNumber(totals.cash.sessionGain)} • Est. {formatNumber(totals.cash.ratePerHour)}/jam
+            Session: +{formatCompactNumber(totals.cash.sessionGain)} • Est. {formatCompactNumber(totals.cash.ratePerHour)}/hr
           </span>
         </article>
 
         <article className="kpi-card ux-kpi-cyan">
           <span className="kpi-label">Total Power</span>
-          <div className="kpi-value mono">{formatNumber(totals.power.current)}</div>
+          <div className="kpi-value mono" title={String(totals.power.current)}>
+            {formatCompactNumber(totals.power.current)}
+          </div>
           <span className="kpi-sub mono">
-            Sesi: +{formatNumber(totals.power.sessionGain)} • Est. {formatNumber(totals.power.ratePerHour)}/jam
+            Session: +{formatCompactNumber(totals.power.sessionGain)} • Est. {formatCompactNumber(totals.power.ratePerHour)}/hr
           </span>
         </article>
       </section>
@@ -624,9 +632,9 @@ export default function UserDashboardClient({
       <section className="ux-section">
         <div className="ux-section-head">
           <div>
-            <h2>Akun Roblox Terhubung</h2>
+            <h2>Connected Roblox Accounts</h2>
             <p className="ux-muted-sm">
-              Klik salah satu kartu akun untuk memfilter Backpack &amp; Item Didapat khusus akun tersebut.
+              Click an account card to filter Backpack Inventory &amp; Recent Loot for that account.
             </p>
           </div>
           <div className="ux-controls">
@@ -635,7 +643,7 @@ export default function UserDashboardClient({
               className={`btn btn-ghost${onlyOnline ? ' btn-active' : ''}`}
               onClick={() => setOnlyOnline((v) => !v)}
             >
-              {onlyOnline ? 'Filter: Online Saja' : 'Filter: Semua Akun'}
+              {onlyOnline ? 'Filter: Online Only' : 'Filter: All Accounts'}
             </button>
             {selectedAccountId !== 'all' && (
               <button
@@ -643,7 +651,7 @@ export default function UserDashboardClient({
                 className="btn btn-ghost"
                 onClick={() => setSelectedAccountId('all')}
               >
-                Reset Pilihan Akun
+                Reset Account Filter
               </button>
             )}
           </div>
@@ -652,9 +660,9 @@ export default function UserDashboardClient({
         <div className="ux-accounts-grid">
           {visibleAccounts.length === 0 ? (
             <div className="ux-empty-box">
-              <strong>Belum ada akun Roblox yang terdeteksi {onlyOnline ? 'online' : ''}.</strong>
+              <strong>No {onlyOnline ? 'online ' : ''}Roblox accounts detected yet.</strong>
               <p className="ux-muted-sm">
-                Jalankan script HexaHub dengan Premium Key milikmu di Roblox — akun akan otomatis muncul di sini saat aktif.
+                Run HexaHub V2 with your Premium Key in Roblox — your account will appear here automatically while active.
               </p>
             </div>
           ) : (
@@ -689,23 +697,39 @@ export default function UserDashboardClient({
                 <div className="ux-acc-stats">
                   <div className="ux-mini-stat">
                     <span>P Coin</span>
-                    <strong className="mono">{formatNumber(acc.currencies.pCoin.current)}</strong>
-                    <small className="mono ux-gain">+{formatNumber(acc.currencies.pCoin.sessionGain)}</small>
+                    <strong className="mono" title={String(acc.currencies.pCoin.current)}>
+                      {formatCompactNumber(acc.currencies.pCoin.current)}
+                    </strong>
+                    <small className="mono ux-gain">
+                      +{formatCompactNumber(acc.currencies.pCoin.sessionGain)}
+                    </small>
                   </div>
                   <div className="ux-mini-stat">
                     <span>Chocolate</span>
-                    <strong className="mono">{formatNumber(acc.currencies.chocolate.current)}</strong>
-                    <small className="mono ux-gain">+{formatNumber(acc.currencies.chocolate.sessionGain)}</small>
+                    <strong className="mono" title={String(acc.currencies.chocolate.current)}>
+                      {formatCompactNumber(acc.currencies.chocolate.current)}
+                    </strong>
+                    <small className="mono ux-gain">
+                      +{formatCompactNumber(acc.currencies.chocolate.sessionGain)}
+                    </small>
                   </div>
                   <div className="ux-mini-stat">
                     <span>Cash</span>
-                    <strong className="mono">{formatNumber(acc.currencies.cash.current)}</strong>
-                    <small className="mono ux-gain">+{formatNumber(acc.currencies.cash.sessionGain)}</small>
+                    <strong className="mono" title={String(acc.currencies.cash.current)}>
+                      {formatCompactNumber(acc.currencies.cash.current)}
+                    </strong>
+                    <small className="mono ux-gain">
+                      +{formatCompactNumber(acc.currencies.cash.sessionGain)}
+                    </small>
                   </div>
                   <div className="ux-mini-stat">
                     <span>Power</span>
-                    <strong className="mono">{formatNumber(acc.currencies.power.current)}</strong>
-                    <small className="mono ux-gain">+{formatNumber(acc.currencies.power.sessionGain)}</small>
+                    <strong className="mono" title={String(acc.currencies.power.current)}>
+                      {formatCompactNumber(acc.currencies.power.current)}
+                    </strong>
+                    <small className="mono ux-gain">
+                      +{formatCompactNumber(acc.currencies.power.sessionGain)}
+                    </small>
                   </div>
                 </div>
 
@@ -730,22 +754,22 @@ export default function UserDashboardClient({
             <div>
               <h2>
                 Backpack Inventory{' '}
-                {activeAccountObj ? `— ${activeAccountObj.username}` : '(Semua Akun)'}
+                {activeAccountObj ? `— ${activeAccountObj.username}` : '(All Accounts)'}
               </h2>
               <p className="ux-muted-sm">
-                Pets, Eggs, Fruits, dan Equipment yang tersimpan di akun kamu
+                Pets, Eggs, Fruits, and Equipment stored on your accounts
               </p>
             </div>
             <input
               type="search"
               className="kx-input ux-search"
-              placeholder="Cari item..."
+              placeholder="Search items..."
               value={backpackSearch}
               onChange={(e) => setBackpackSearch(e.target.value)}
             />
           </div>
 
-          <div className="kx-nav-tabs" role="tablist" aria-label="Kategori Backpack">
+          <div className="kx-nav-tabs" role="tablist" aria-label="Backpack Categories">
             {(
               [
                 { id: 'pets', label: `Pets (${backpackCounts.pets})` },
@@ -881,14 +905,14 @@ export default function UserDashboardClient({
         <section className="ux-panel">
           <div className="ux-section-head" style={{ marginBottom: 12 }}>
             <div>
-              <h2>Item Terbaru Didapat</h2>
-              <p className="ux-muted-sm">Perolehan terbaru selama akun online</p>
+              <h2>Recent Loot</h2>
+              <p className="ux-muted-sm">Latest items gained while accounts are online</p>
             </div>
           </div>
 
           <div className="ux-bp-list">
             {filteredLoot.length === 0 ? (
-              <div className="ux-muted-sm">Belum ada item terbaru pada filter akun ini.</div>
+              <div className="ux-muted-sm">No recent items for the selected account filter.</div>
             ) : (
               filteredLoot.map((loot) => {
                 const secAgo = Math.max(1, Math.floor((dashboard.serverTime - loot.obtainedAt) / 1000));
