@@ -281,6 +281,7 @@ export interface VipOrderRecord {
   paidCurrency?: string | null;
   paidAmountRaw?: number | null;
   deliveredAt?: number | null;
+  isTest?: boolean;
 }
 
 export interface UnmatchedWebhookRecord {
@@ -639,6 +640,8 @@ export async function fulfillVipOrder(opts: {
   paidCurrency?: string;
   paidAmount?: number;
   settledAmountIdr?: number;
+  isTest?: boolean;
+  ttlHoursOverride?: number;
 }): Promise<{ ok: boolean; reason: string; order?: VipOrderRecord; alreadyPaid?: boolean }> {
   const order = await getVipOrder(opts.orderCode);
   if (!order) {
@@ -699,16 +702,23 @@ export async function fulfillVipOrder(opts: {
         ? Math.round(opts.settledAmountIdr)
         : order.amountIdr;
 
-  const note = `SociaBuzz ${order.orderCode} • ${order.planLabel} (${txCurrency} ${txAmount}) • ${order.discordUsername}`.slice(
+  const isTest = opts.isTest === true;
+  const effectiveTtlHours = isTest
+    ? typeof opts.ttlHoursOverride === 'number' && Number.isFinite(opts.ttlHoursOverride) && opts.ttlHoursOverride > 0
+      ? opts.ttlHoursOverride
+      : 1
+    : order.ttlHours;
+  const notePrefix = isTest ? '[TEST] ' : '';
+  const note = `${notePrefix}SociaBuzz ${order.orderCode} • ${order.planLabel} (${txCurrency} ${txAmount}) • ${order.discordUsername}`.slice(
     0,
     120
   );
   const keyRec = await createLicenseKey({
     kind: 'vip',
-    ttlHours: order.ttlHours,
+    ttlHours: effectiveTtlHours,
     note,
     bindHwid: true,
-    source: 'sociabuzz',
+    source: isTest ? 'dev' : 'sociabuzz',
   });
 
   order.status = 'paid';
@@ -721,6 +731,9 @@ export async function fulfillVipOrder(opts: {
   order.paidCurrency = txCurrency;
   order.paidAmountRaw = txAmount;
   order.deliveredAt = null;
+  if (isTest) {
+    order.isTest = true;
+  }
 
   await saveVipOrder(order);
   if (isRedisConfigured()) {
