@@ -179,11 +179,13 @@ export default function AdminDiscountTab({
         : 'Discount disabled. Prices reverted to standard rates.';
       if (refreshDiscordPanel) {
         if (data.discordRefresh?.ok) {
-          msg += ` Discord #buy-premium panel ${data.discordRefresh.mode}.`;
+          msg += ` Discord #buy-premium panel ${data.discordRefresh.mode} immediately.`;
         } else if (data.discordRefresh && !data.discordRefresh.ok) {
-          onNotice(`${msg} Discord sync warning: ${data.discordRefresh.error}`, 'err');
+          onNotice(`${msg} Discord instant sync warning: ${data.discordRefresh.error}`, 'err');
           return;
         }
+      } else {
+        msg += ' #buy-premium panel will auto-sync via HEXABOT within ~30s (and auto-revert when expired/disabled).';
       }
       onNotice(msg, 'ok');
     } catch (err) {
@@ -197,6 +199,14 @@ export default function AdminDiscountTab({
     return <div className="kx-card">Loading discount settings...</div>;
   }
 
+  const isExpired = Boolean(enabled && currentExpiry && Date.now() > currentExpiry);
+  const pillClass = isExpired ? 'kx-pill-warn' : enabled ? 'kx-pill-ok' : 'kx-pill-muted';
+  const pillText = isExpired
+    ? 'EXPIRED (Normal Prices)'
+    : enabled
+      ? `ACTIVE: ${percent}% OFF`
+      : 'OFF';
+
   return (
     <section className="kx-stack">
       <div className="kx-grid-2">
@@ -205,9 +215,7 @@ export default function AdminDiscountTab({
             <h2 className="kx-section-title" style={{ marginBottom: 0 }}>
               Premium Discount Control
             </h2>
-            <span className={enabled ? 'kx-pill-ok' : 'kx-pill-muted'}>
-              {enabled ? `ACTIVE: ${percent}% OFF` : 'OFF'}
-            </span>
+            <span className={pillClass}>{pillText}</span>
           </div>
 
           <label className="kx-check" style={{ marginTop: 14 }}>
@@ -313,7 +321,7 @@ export default function AdminDiscountTab({
               type="button"
               className="kx-btn kx-btn-primary"
               disabled={saving}
-              onClick={() => void saveDiscount(enabled, false)}
+              onClick={() => void saveDiscount(enabled, discordConfigured)}
             >
               {saving ? 'Saving...' : 'Save Discount'}
             </button>
@@ -361,8 +369,8 @@ export default function AdminDiscountTab({
             </div>
             <div className="kx-env-item">
               <span>Discord Bot Live Panel Sync</span>
-              <span className={discordConfigured ? 'kx-pill-ok' : 'kx-pill-warn'}>
-                {discordConfigured ? 'Connected' : 'Set DISCORD_BOT_TOKEN'}
+              <span className="kx-pill-ok">
+                {discordConfigured ? 'Instant + 30s Auto-Revert' : 'VPS Bot Auto-Sync (~30s)'}
               </span>
             </div>
             <div className="kx-env-item">
