@@ -471,9 +471,6 @@ export default function UserDashboardClient({
           <div className="brand-icon">HX</div>
           <div>
             <h1>HexaHub Premium Monitor</h1>
-            <p className="subtitle">
-              Akun online, perolehan P Coin, Chocolate, Cash, Power &amp; isi Backpack
-            </p>
           </div>
           <span className="conn-badge live">
             <span className="dot" />
@@ -493,18 +490,19 @@ export default function UserDashboardClient({
             <div className="ux-user-pill-info">
               <strong>{user.displayName}</strong>
               <span className="mono">
-                @{user.username} •{' '}
-                {keyInfo.keyMasked ? (
-                  <button
-                    type="button"
-                    className="ux-inline-toggle"
-                    onClick={() => setShowFullKey((v) => !v)}
-                    title="Klik untuk lihat/sembunyikan key"
-                  >
-                    {showFullKey ? keyInfo.keyFull : keyInfo.keyMasked}
-                  </button>
-                ) : (
-                  <span>Role Sync</span>
+                @{user.username}
+                {keyInfo.keyMasked && (
+                  <>
+                    {' • '}
+                    <button
+                      type="button"
+                      className="ux-inline-toggle"
+                      onClick={() => setShowFullKey((v) => !v)}
+                      title="Klik untuk lihat/sembunyikan key"
+                    >
+                      {showFullKey ? keyInfo.keyFull : keyInfo.keyMasked}
+                    </button>
+                  </>
                 )}
               </span>
               {user.roles && user.roles.length > 0 && (
@@ -568,18 +566,8 @@ export default function UserDashboardClient({
         </div>
       </header>
 
-      {/* Auto-Read Key Info Banner */}
-      <section className="ux-key-strip" aria-label="Status Key">
-        <div className="ux-key-strip-item">
-          <span className="ux-muted-sm">Pembacaan Key</span>
-          <strong>
-            {keyInfo.autoDetected ? 'Otomatis dari Discord ID' : 'Ditautkan Manual ke Discord ID'}
-          </strong>
-        </div>
-        <div className="ux-key-strip-item">
-          <span className="ux-muted-sm">Sumber Key</span>
-          <strong className="mono">{keyInfo.source.toUpperCase()}</strong>
-        </div>
+      {/* Account & Backpack Summary Strip */}
+      <section className="ux-key-strip" aria-label="Ringkasan Akun">
         <div className="ux-key-strip-item">
           <span className="ux-muted-sm">Slot Akun Terpakai</span>
           <strong className="mono">
