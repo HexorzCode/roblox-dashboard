@@ -1835,27 +1835,27 @@ export async function linkVipKeyToDiscordId(opts: {
   const cleanUserId = String(opts.discordUserId || '').trim().slice(0, 40);
   const cleanKey = normalizeKey(opts.key || '');
   if (!cleanUserId || !cleanKey) {
-    return { ok: false, error: 'Masukkan kode VIP Key terlebih dahulu.' };
+    return { ok: false, error: 'Masukkan kode Premium Key terlebih dahulu.' };
   }
 
   const rec = await getKeyRecord(cleanKey);
   if (!rec) {
-    return { ok: false, error: 'VIP Key tidak ditemukan.' };
+    return { ok: false, error: 'Premium Key tidak ditemukan.' };
   }
   if (rec.kind !== 'vip') {
-    return { ok: false, error: 'Key ini bukan key Premium/VIP.' };
+    return { ok: false, error: 'Key ini bukan key Premium.' };
   }
   if (rec.revoked) {
     return { ok: false, error: 'Key ini sudah dinonaktifkan (revoked).' };
   }
   const now = Date.now();
   if (rec.expiresAt !== null && now > rec.expiresAt) {
-    return { ok: false, error: 'VIP Key ini sudah kedaluwarsa.' };
+    return { ok: false, error: 'Premium Key ini sudah kedaluwarsa.' };
   }
   if (rec.ownerDiscordId && rec.ownerDiscordId !== cleanUserId) {
     return {
       ok: false,
-      error: 'VIP Key ini sudah tertaut ke akun Discord lain.',
+      error: 'Premium Key ini sudah tertaut ke akun Discord lain.',
     };
   }
 

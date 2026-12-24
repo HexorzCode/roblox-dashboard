@@ -2506,13 +2506,11 @@ html, body {
 }
 
 .ux-kpi-green {
-  border-color: rgba(34, 197, 94, 0.3);
-  background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), var(--surface));
+  border-top: 2px solid var(--green);
 }
 
 .ux-kpi-cyan {
-  border-color: rgba(56, 189, 248, 0.3);
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), var(--surface));
+  border-top: 2px solid #38bdf8;
 }
 
 .ux-section {

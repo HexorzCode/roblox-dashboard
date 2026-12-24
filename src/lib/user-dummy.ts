@@ -148,11 +148,11 @@ export const DUMMY_DISCORD_PERSONAS: DummyDiscordPersona[] = [
     id: 'vip_active',
     discordId: '110022003300440011',
     username: 'nabil_vip',
-    displayName: 'Nabil (Premium VIP)',
+    displayName: 'Nabil (Premium)',
     avatarInitials: 'NV',
-    badge: 'VIP Aktif • Auto Key',
+    badge: 'Premium Aktif • Auto Key',
     description:
-      'Simulasi user Premium yang otomatis terbaca VIP Key-nya dari Discord dan punya akun Roblox online + item backpack.',
+      'Simulasi user Premium yang otomatis terbaca Premium Key-nya dari Discord dan punya akun Roblox online + item backpack.',
   },
   {
     id: 'vip_unlinked',
@@ -162,13 +162,13 @@ export const DUMMY_DISCORD_PERSONAS: DummyDiscordPersona[] = [
     avatarInitials: 'RB',
     badge: 'Test Link Key',
     description:
-      'Simulasi user yang login Discord tapi key belum tertaut otomatis. Cocok untuk tes fitur Link VIP Key (pakai VIP-DEMO-2026-KEY1).',
+      'Simulasi user yang login Discord tapi key belum tertaut otomatis. Cocok untuk tes fitur Link Premium Key (pakai VIP-DEMO-2026-KEY1).',
   },
   {
     id: 'free_user',
     discordId: '330044005500660033',
     username: 'budi_free',
-    displayName: 'Budi (Free / Non-VIP)',
+    displayName: 'Budi (Free / Non-Premium)',
     avatarInitials: 'BF',
     badge: 'Free Key Only',
     description:

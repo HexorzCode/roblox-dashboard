@@ -229,7 +229,7 @@ export default function UserDashboardClient({
             <div>
               <h1 className="kx-title">HexaHub V2 — User Dashboard</h1>
               <p className="kx-subtitle">
-                Masuk dengan Discord untuk membaca VIP Key secara otomatis dan memantau akun online + backpack kamu.
+                Masuk dengan Discord untuk membaca Premium Key secara otomatis dan memantau akun online + backpack kamu.
               </p>
             </div>
           </div>
@@ -385,7 +385,7 @@ export default function UserDashboardClient({
                       <span className="ux-muted-sm">({dashboard.keyInfo.remainingLabel})</span>
                     </>
                   ) : (
-                    <span className="ux-pill ux-pill-red">BELUM ADA VIP KEY TERTAUT</span>
+                    <span className="ux-pill ux-pill-red">BELUM ADA PREMIUM KEY TERTAUT</span>
                   )}
                 </div>
               </div>
@@ -394,14 +394,14 @@ export default function UserDashboardClient({
 
           <form className="ux-link-form" onSubmit={handleLinkVipKey}>
             <label className="kx-field">
-              <span>Punya VIP Key manual? Tautkan ke akun Discord ini (1x saja)</span>
+              <span>Punya Premium Key manual? Tautkan ke akun Discord ini (1x saja)</span>
               <div className="ux-link-row">
                 <input
                   type="text"
                   className="kx-input mono"
                   value={linkKeyInput}
                   onChange={(e) => setLinkKeyInput(e.target.value)}
-                  placeholder={dashboard.isDummy ? `Contoh dummy: ${DUMMY_DEMO_VIP_KEY}` : 'Masukkan VIP Key (misal VIP-XXXX-...)'}
+                  placeholder={dashboard.isDummy ? `Contoh dummy: ${DUMMY_DEMO_VIP_KEY}` : 'Masukkan Premium Key (misal PREM-XXXX-...)'}
                   required
                 />
                 {dashboard.isDummy && (
@@ -414,7 +414,7 @@ export default function UserDashboardClient({
                   </button>
                 )}
                 <button type="submit" className="btn btn-primary" disabled={linkLoading}>
-                  {linkLoading ? 'Memeriksa...' : 'Link VIP Key'}
+                  {linkLoading ? 'Memeriksa...' : 'Link Premium Key'}
                 </button>
               </div>
             </label>
@@ -436,7 +436,7 @@ export default function UserDashboardClient({
                 onClick={() => void handleAuthorizeMock('vip_active')}
                 disabled={authLoading}
               >
-                Simulasi Akun VIP Aktif →
+                Simulasi Akun Premium Aktif →
               </button>
             )}
           </div>
@@ -540,7 +540,7 @@ export default function UserDashboardClient({
               )}
             </div>
             <span className="ux-pill ux-pill-green">
-              VIP • {keyInfo.remainingLabel}
+              PREMIUM • {keyInfo.remainingLabel}
             </span>
           </div>
 
@@ -666,7 +666,7 @@ export default function UserDashboardClient({
             <div className="ux-empty-box">
               <strong>Belum ada akun Roblox yang terdeteksi {onlyOnline ? 'online' : ''}.</strong>
               <p className="ux-muted-sm">
-                Jalankan script HexaHub dengan VIP Key milikmu di Roblox — akun akan otomatis muncul di sini saat aktif.
+                Jalankan script HexaHub dengan Premium Key milikmu di Roblox — akun akan otomatis muncul di sini saat aktif.
               </p>
             </div>
           ) : (

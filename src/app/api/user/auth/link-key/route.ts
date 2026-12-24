@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as { key?: string };
   const rawKey = String(body.key || '').trim().toUpperCase();
   if (!rawKey) {
-    return jsonResponse({ ok: false, error: 'Masukkan kode VIP Key terlebih dahulu.' }, 400);
+    return jsonResponse({ ok: false, error: 'Masukkan kode Premium Key terlebih dahulu.' }, 400);
   }
 
   if (session.isDummy) {
@@ -36,7 +36,7 @@ export async function POST(req: Request) {
     const res = jsonResponse({
       ok: true,
       linkedKey: rawKey,
-      message: 'VIP Key berhasil ditautkan ke akun Discord ini (Mode Dummy).',
+      message: 'Premium Key berhasil ditautkan ke akun Discord ini (Mode Dummy).',
     });
     res.headers.set('Set-Cookie', buildLinkedKeySetCookie(cookieVal, req));
     return res;
@@ -48,7 +48,7 @@ export async function POST(req: Request) {
   });
   if (!res.ok || !res.record) {
     return jsonResponse(
-      { ok: false, error: res.error || 'Gagal menautkan VIP Key.' },
+      { ok: false, error: res.error || 'Gagal menautkan Premium Key.' },
       400
     );
   }
@@ -56,6 +56,6 @@ export async function POST(req: Request) {
   return jsonResponse({
     ok: true,
     linkedKey: maskKeyCode(res.record.key),
-    message: 'VIP Key berhasil ditautkan permanen ke akun Discord kamu!',
+    message: 'Premium Key berhasil ditautkan permanen ke akun Discord kamu!',
   });
 }
