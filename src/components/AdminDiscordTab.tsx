@@ -210,7 +210,21 @@ export default function AdminDiscordTab({
                 })
               }
             >
-              Post New #premium-panel (HWID Reset)
+              Post New #premium-panel (Redeem + HWID)
+            </button>
+            <button
+              type="button"
+              className="kx-btn kx-btn-secondary"
+              disabled={!configured || busy !== null}
+              onClick={() =>
+                void callDiscord('Post Redeem Key Panel', {
+                  action: 'send-panel',
+                  panelType: 'redeem-key',
+                  channelId: '1584558709764530220',
+                })
+              }
+            >
+              Post Redeem / Sync Key Panel (#get-script)
             </button>
           </div>
         </div>

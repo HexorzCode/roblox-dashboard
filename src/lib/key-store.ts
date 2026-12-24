@@ -1831,40 +1831,66 @@ export async function findKeysByOwnerDiscordId(
 export async function linkVipKeyToDiscordId(opts: {
   key: string;
   discordUserId: string;
-}): Promise<{ ok: boolean; error?: string; record?: LicenseKeyRecord }> {
+}): Promise<{
+  ok: boolean;
+  alreadyLinked?: boolean;
+  reason?:
+    | 'missing_fields'
+    | 'not_found'
+    | 'not_premium'
+    | 'revoked'
+    | 'expired'
+    | 'key_owned_by_other';
+  error?: string;
+  record?: LicenseKeyRecord;
+}> {
   const cleanUserId = String(opts.discordUserId || '').trim().slice(0, 40);
   const cleanKey = normalizeKey(opts.key || '');
   if (!cleanUserId || !cleanKey) {
-    return { ok: false, error: 'Masukkan kode Premium Key terlebih dahulu.' };
+    return {
+      ok: false,
+      reason: 'missing_fields',
+      error: 'Masukkan kode Premium Key terlebih dahulu.',
+    };
   }
 
   const rec = await getKeyRecord(cleanKey);
   if (!rec) {
-    return { ok: false, error: 'Premium Key tidak ditemukan.' };
+    return { ok: false, reason: 'not_found', error: 'Premium Key tidak ditemukan.' };
   }
   if (rec.kind !== 'vip') {
-    return { ok: false, error: 'Key ini bukan key Premium.' };
+    return { ok: false, reason: 'not_premium', error: 'Key ini bukan key Premium.' };
   }
   if (rec.revoked) {
-    return { ok: false, error: 'Key ini sudah dinonaktifkan (revoked).' };
+    return {
+      ok: false,
+      reason: 'revoked',
+      error: 'Key ini sudah dinonaktifkan (revoked).',
+    };
   }
   const now = Date.now();
   if (rec.expiresAt !== null && now > rec.expiresAt) {
-    return { ok: false, error: 'Premium Key ini sudah kedaluwarsa.' };
+    return {
+      ok: false,
+      reason: 'expired',
+      error: 'Premium Key ini sudah kedaluwarsa.',
+    };
   }
   if (rec.ownerDiscordId && rec.ownerDiscordId !== cleanUserId) {
     return {
       ok: false,
+      reason: 'key_owned_by_other',
       error: 'Premium Key ini sudah tertaut ke akun Discord lain.',
     };
   }
 
-  if (rec.ownerDiscordId !== cleanUserId) {
+  const alreadyLinked = rec.ownerDiscordId === cleanUserId;
+  if (!alreadyLinked) {
     rec.ownerDiscordId = cleanUserId;
     await saveKeyRecord(rec);
   }
 
-  return { ok: true, record: rec };
+  return { ok: true, alreadyLinked, record: rec };
 }
 
 export function formatPublicKey(rec: LicenseKeyRecord): PublicKeyView {

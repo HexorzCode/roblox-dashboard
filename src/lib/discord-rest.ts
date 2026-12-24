@@ -524,13 +524,12 @@ export function buildPremiumPanelDiscordPayload(): Record<string, unknown> {
         title: 'HexaHub — Premium User Panel',
         description: [
           'Welcome to the **Premium User** self-service panel.',
-          'Use the controls below to manage your **Premium Key** (`PREM-...`) directly in Discord.',
+          'Use the controls below to manage and sync your **Premium Key** (`PREM-...`) directly in Discord.',
           '',
-          '**Self-Service HWID Reset Rules:**',
-          '- Only active **Premium Keys** (`PREM-...`) are supported',
-          '- **Cooldown:** Once every **24 hours (1 day)** per Discord account and per key',
-          '- If your key is not currently bound to a device, your cooldown is **not** used',
-          '- After resetting, your next Roblox login automatically binds the new device',
+          '**Available Actions:**',
+          '- **Redeem / Sync Key:** Link your Premium Key to your Discord account so the website dashboard syncs automatically',
+          '- **Reset HWID:** Unbind your device once every **24 hours (1 day)** per Discord account and per key (unbound keys do not use cooldown)',
+          '- **Check Reset Cooldown:** See when your next HWID reset is available',
         ].join('\n'),
         footer: { text: 'HexaHub • Premium User Panel' },
         timestamp: new Date().toISOString(),
@@ -542,6 +541,12 @@ export function buildPremiumPanelDiscordPayload(): Record<string, unknown> {
         components: [
           {
             type: 2,
+            style: 3,
+            custom_id: 'premium_link_key_open',
+            label: 'Redeem / Sync Key',
+          },
+          {
+            type: 2,
             style: 1,
             custom_id: 'premium_reset_hwid_open',
             label: 'Reset HWID',
@@ -551,6 +556,46 @@ export function buildPremiumPanelDiscordPayload(): Record<string, unknown> {
             style: 2,
             custom_id: 'premium_reset_hwid_status',
             label: 'Check Reset Cooldown',
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function buildRedeemKeyPanelDiscordPayload(): Record<string, unknown> {
+  return {
+    embeds: [
+      {
+        color: 0x22c55e,
+        title: 'HexaHub — Redeem & Sync Premium Key',
+        description: [
+          'Already have a **Premium Key** (`PREM-...`)? Click **Redeem / Sync Key** below to link it permanently to your Discord account.',
+          '',
+          '**What Happens When You Redeem:**',
+          '- Links your Premium Key to your Discord ID so it **automatically syncs on the Website Dashboard** when you sign in with Discord',
+          '- Automatically grants the **Premium User** role in this server',
+          '- Unlocks private **PREMIUM** channels (`#premium-panel`, `#mutation-hunter`, `#premium-chat`)',
+        ].join('\n'),
+        footer: { text: 'HexaHub • Key Sync & Redemption' },
+        timestamp: new Date().toISOString(),
+      },
+    ],
+    components: [
+      {
+        type: 1,
+        components: [
+          {
+            type: 2,
+            style: 3,
+            custom_id: 'premium_link_key_open',
+            label: 'Redeem / Sync Key',
+          },
+          {
+            type: 2,
+            style: 2,
+            custom_id: 'premium_linked_keys_status',
+            label: 'My Linked Keys',
           },
         ],
       },

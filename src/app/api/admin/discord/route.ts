@@ -3,6 +3,7 @@ import { requireAdminResponse } from '@/lib/key-auth';
 import {
   buildChangelogDiscordPayload,
   buildPremiumPanelDiscordPayload,
+  buildRedeemKeyPanelDiscordPayload,
   buildVipShopDiscordPayload,
   getDiscordOverview,
   HEXABLOX_DISCORD_DEFAULTS,
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
       added?: string;
       improved?: string;
       fixed?: string;
-      panelType?: 'vip-shop' | 'premium-panel';
+      panelType?: 'vip-shop' | 'premium-panel' | 'redeem-key';
       discordUserId?: string;
       roleId?: string;
       roleAction?: 'add' | 'remove';
@@ -123,6 +124,8 @@ export async function POST(req: Request) {
       let payload: Record<string, unknown>;
       if (panelType === 'premium-panel') {
         payload = buildPremiumPanelDiscordPayload();
+      } else if (panelType === 'redeem-key') {
+        payload = buildRedeemKeyPanelDiscordPayload();
       } else {
         const [fx, discount] = await Promise.all([getLiveUsdRates(), getVipDiscount()]);
         payload = buildVipShopDiscordPayload(fx.rates, discount);
