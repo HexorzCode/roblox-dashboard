@@ -6,7 +6,7 @@ import { isRedisConfigured, redisCommand, redisPipeline } from './redis';
 import { createLicenseKey, safeEqual } from './key-store';
 
 export type VipPlanId = '3d' | '7d' | '30d';
-export type VipCurrencyCode = 'IDR' | 'USD' | 'MYR' | 'SGD' | 'PHP' | 'EUR' | 'GBP';
+export type VipCurrencyCode = 'IDR' | 'USD' | 'MYR' | 'SGD' | 'PHP' | 'THB' | 'EUR' | 'GBP';
 
 export interface VipCurrencyConfig {
   code: VipCurrencyCode;
@@ -20,43 +20,49 @@ export const VIP_CURRENCIES: VipCurrencyConfig[] = [
     code: 'IDR',
     label: 'Indonesia (IDR)',
     shortLabel: 'Indonesia',
-    methods: 'QRIS, GoPay, OVO, DANA, ShopeePay, Bank Transfer',
+    methods: 'SociaBuzz',
   },
   {
     code: 'USD',
     label: 'International / United States (USD)',
     shortLabel: 'International (USD)',
-    methods: 'PayPal, Credit/Debit Card, Apple Pay',
+    methods: 'SociaBuzz',
   },
   {
     code: 'MYR',
     label: 'Malaysia (MYR)',
     shortLabel: 'Malaysia',
-    methods: "FPX, Touch 'n Go, Credit/Debit Card, PayPal",
+    methods: 'SociaBuzz',
   },
   {
     code: 'SGD',
     label: 'Singapore (SGD)',
     shortLabel: 'Singapore',
-    methods: 'PayNow, Credit/Debit Card, PayPal',
+    methods: 'SociaBuzz',
   },
   {
     code: 'PHP',
     label: 'Philippines (PHP)',
     shortLabel: 'Philippines',
-    methods: 'GCash, Maya, Credit/Debit Card, PayPal',
+    methods: 'SociaBuzz',
+  },
+  {
+    code: 'THB',
+    label: 'Thailand (THB)',
+    shortLabel: 'Thailand',
+    methods: 'SociaBuzz',
   },
   {
     code: 'EUR',
     label: 'Europe (EUR)',
     shortLabel: 'Europe',
-    methods: 'Credit/Debit Card, PayPal, Apple Pay',
+    methods: 'SociaBuzz',
   },
   {
     code: 'GBP',
     label: 'United Kingdom (GBP)',
     shortLabel: 'United Kingdom',
-    methods: 'Credit/Debit Card, PayPal, Apple Pay',
+    methods: 'SociaBuzz',
   },
 ];
 
@@ -91,6 +97,8 @@ export function formatVipAmount(currency: string, amount: number): string {
       return `S$${n.toFixed(2)}`;
     case 'PHP':
       return `PHP ${Math.round(n).toLocaleString('en-US')}`;
+    case 'THB':
+      return `THB ${Math.round(n).toLocaleString('en-US')}`;
     case 'EUR':
       return `€${n.toFixed(2)}`;
     case 'GBP':
@@ -106,6 +114,7 @@ export const FALLBACK_USD_RATES: Record<VipCurrencyCode, number> = {
   MYR: 4.17,
   SGD: 1.3,
   PHP: 64.24,
+  THB: 34.07,
   EUR: 0.94,
   GBP: 0.78,
 };
@@ -176,7 +185,7 @@ export function computePlanPrice(
   if (currency === 'USD') return base.amountUsd;
   const rawRate = Number(usdRates[currency]);
   const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : FALLBACK_USD_RATES[currency];
-  if (currency === 'PHP') {
+  if (currency === 'PHP' || currency === 'THB') {
     return Math.round(base.amountUsd * rate);
   }
   return Math.round((base.amountUsd * rate + 1e-9) * 100) / 100;
