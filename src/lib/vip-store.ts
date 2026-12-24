@@ -6,6 +6,116 @@ import { isRedisConfigured, redisCommand, redisPipeline } from './redis';
 import { createLicenseKey, safeEqual } from './key-store';
 
 export type VipPlanId = '3d' | '7d' | '30d';
+export type VipCurrencyCode = 'IDR' | 'USD' | 'MYR' | 'SGD' | 'PHP' | 'EUR' | 'GBP';
+
+export interface VipCurrencyConfig {
+  code: VipCurrencyCode;
+  label: string;
+  shortLabel: string;
+  methods: string;
+}
+
+export const VIP_CURRENCIES: VipCurrencyConfig[] = [
+  {
+    code: 'IDR',
+    label: 'Indonesia (IDR)',
+    shortLabel: 'Indonesia',
+    methods: 'QRIS, GoPay, OVO, DANA, ShopeePay, Bank Transfer',
+  },
+  {
+    code: 'USD',
+    label: 'International / United States (USD)',
+    shortLabel: 'International (USD)',
+    methods: 'PayPal, Credit/Debit Card, Apple Pay',
+  },
+  {
+    code: 'MYR',
+    label: 'Malaysia (MYR)',
+    shortLabel: 'Malaysia',
+    methods: "FPX, Touch 'n Go, Credit/Debit Card, PayPal",
+  },
+  {
+    code: 'SGD',
+    label: 'Singapore (SGD)',
+    shortLabel: 'Singapore',
+    methods: 'PayNow, Credit/Debit Card, PayPal',
+  },
+  {
+    code: 'PHP',
+    label: 'Philippines (PHP)',
+    shortLabel: 'Philippines',
+    methods: 'GCash, Maya, Credit/Debit Card, PayPal',
+  },
+  {
+    code: 'EUR',
+    label: 'Europe (EUR)',
+    shortLabel: 'Europe',
+    methods: 'Credit/Debit Card, PayPal, Apple Pay',
+  },
+  {
+    code: 'GBP',
+    label: 'United Kingdom (GBP)',
+    shortLabel: 'United Kingdom',
+    methods: 'Credit/Debit Card, PayPal, Apple Pay',
+  },
+];
+
+const VIP_CURRENCY_MAP: Record<VipCurrencyCode, VipCurrencyConfig> = VIP_CURRENCIES.reduce(
+  (acc, item) => {
+    acc[item.code] = item;
+    return acc;
+  },
+  {} as Record<VipCurrencyCode, VipCurrencyConfig>
+);
+
+export function isValidVipCurrency(code: string): code is VipCurrencyCode {
+  return typeof code === 'string' && code.toUpperCase() in VIP_CURRENCY_MAP;
+}
+
+export function getVipCurrencyConfig(code: string): VipCurrencyConfig {
+  const upper = String(code || 'IDR').trim().toUpperCase();
+  return isValidVipCurrency(upper) ? VIP_CURRENCY_MAP[upper] : VIP_CURRENCY_MAP.IDR;
+}
+
+export function formatVipAmount(currency: string, amount: number): string {
+  const code = String(currency || 'IDR').trim().toUpperCase();
+  const n = Number(amount) || 0;
+  switch (code) {
+    case 'IDR':
+      return `Rp${Math.round(n).toLocaleString('id-ID')}`;
+    case 'USD':
+      return `$${n.toFixed(2)}`;
+    case 'MYR':
+      return `RM${n.toFixed(2)}`;
+    case 'SGD':
+      return `S$${n.toFixed(2)}`;
+    case 'PHP':
+      return `PHP ${Math.round(n).toLocaleString('en-US')}`;
+    case 'EUR':
+      return `€${n.toFixed(2)}`;
+    case 'GBP':
+      return `£${n.toFixed(2)}`;
+    default:
+      return `${code} ${n.toFixed(2)}`;
+  }
+}
+
+export const FALLBACK_USD_RATES: Record<VipCurrencyCode, number> = {
+  USD: 1,
+  IDR: 18433,
+  MYR: 4.17,
+  SGD: 1.3,
+  PHP: 64.24,
+  EUR: 0.94,
+  GBP: 0.78,
+};
+
+const USD_RATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+let cachedUsdRates: {
+  rates: Record<VipCurrencyCode, number>;
+  updatedAt: number;
+  source: 'live' | 'fallback';
+} | null = null;
 
 export interface VipPlanConfig {
   id: VipPlanId;
@@ -13,17 +123,23 @@ export interface VipPlanConfig {
   durationDays: number;
   ttlHours: number;
   amountIdr: number;
+  amountUsd: number;
   usdRef: string;
+  prices: Record<VipCurrencyCode, number>;
   badge?: string;
 }
 
-export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
+const PLAN_BASE: Record<
+  VipPlanId,
+  { id: VipPlanId; label: string; durationDays: number; ttlHours: number; amountIdr: number; amountUsd: number; usdRef: string; badge?: string }
+> = {
   '3d': {
     id: '3d',
     label: 'Premium 3 Day',
     durationDays: 3,
     ttlHours: 72,
-    amountIdr: 15000,
+    amountIdr: 10000,
+    amountUsd: 1,
     usdRef: '$1.00',
   },
   '7d': {
@@ -31,18 +147,101 @@ export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
     label: 'Premium 7 Day',
     durationDays: 7,
     ttlHours: 168,
-    amountIdr: 30000,
-    usdRef: '$2.00',
+    amountIdr: 20000,
+    amountUsd: 1.5,
+    usdRef: '$1.50',
   },
   '30d': {
     id: '30d',
     label: 'Premium 30 Day',
     durationDays: 30,
     ttlHours: 720,
-    amountIdr: 80000,
-    usdRef: '$5.00',
+    amountIdr: 50000,
+    amountUsd: 3,
+    usdRef: '$3.00',
     badge: 'Best Value',
   },
+};
+
+export function computePlanPrice(
+  planId: VipPlanId,
+  currency: VipCurrencyCode,
+  usdRates: Partial<Record<VipCurrencyCode, number>> = FALLBACK_USD_RATES
+): number {
+  const base = PLAN_BASE[planId];
+  if (!base) {
+    throw new Error('Invalid Premium plan');
+  }
+  if (currency === 'IDR') return base.amountIdr;
+  if (currency === 'USD') return base.amountUsd;
+  const rawRate = Number(usdRates[currency]);
+  const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : FALLBACK_USD_RATES[currency];
+  if (currency === 'PHP') {
+    return Math.round(base.amountUsd * rate);
+  }
+  return Math.round((base.amountUsd * rate + 1e-9) * 100) / 100;
+}
+
+export function computeAllPlanPrices(
+  usdRates: Partial<Record<VipCurrencyCode, number>> = FALLBACK_USD_RATES
+): Record<VipPlanId, Record<VipCurrencyCode, number>> {
+  const out = {} as Record<VipPlanId, Record<VipCurrencyCode, number>>;
+  for (const planId of Object.keys(PLAN_BASE) as VipPlanId[]) {
+    const prices = {} as Record<VipCurrencyCode, number>;
+    for (const c of VIP_CURRENCIES) {
+      prices[c.code] = computePlanPrice(planId, c.code, usdRates);
+    }
+    out[planId] = prices;
+  }
+  return out;
+}
+
+export async function getLiveUsdRates(): Promise<{
+  rates: Record<VipCurrencyCode, number>;
+  updatedAt: number;
+  source: 'live' | 'fallback';
+}> {
+  const now = Date.now();
+  if (cachedUsdRates && now - cachedUsdRates.updatedAt < USD_RATE_CACHE_TTL_MS) {
+    return cachedUsdRates;
+  }
+
+  try {
+    const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+      signal: AbortSignal.timeout(4000),
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { result?: string; rates?: Record<string, unknown> };
+      if (json?.result === 'success' && json.rates && typeof json.rates === 'object') {
+        const merged: Record<VipCurrencyCode, number> = { ...FALLBACK_USD_RATES, USD: 1 };
+        for (const c of VIP_CURRENCIES) {
+          if (c.code === 'USD') continue;
+          const v = Number(json.rates[c.code]);
+          if (Number.isFinite(v) && v > 0) {
+            merged[c.code] = v;
+          }
+        }
+        cachedUsdRates = { rates: merged, updatedAt: now, source: 'live' };
+        return cachedUsdRates;
+      }
+    }
+  } catch {
+    // Fall through to cached/fallback rates
+  }
+
+  if (cachedUsdRates) {
+    return cachedUsdRates;
+  }
+  return { rates: { ...FALLBACK_USD_RATES }, updatedAt: now, source: 'fallback' };
+}
+
+const DEFAULT_PLAN_PRICES = computeAllPlanPrices(FALLBACK_USD_RATES);
+
+export const VIP_PLANS: Record<VipPlanId, VipPlanConfig> = {
+  '3d': { ...PLAN_BASE['3d'], prices: DEFAULT_PLAN_PRICES['3d'] },
+  '7d': { ...PLAN_BASE['7d'], prices: DEFAULT_PLAN_PRICES['7d'] },
+  '30d': { ...PLAN_BASE['30d'], prices: DEFAULT_PLAN_PRICES['30d'] },
 };
 
 export interface VipOrderRecord {
@@ -51,6 +250,11 @@ export interface VipOrderRecord {
   planLabel: string;
   durationDays: number;
   ttlHours: number;
+  currency?: VipCurrencyCode;
+  regionLabel?: string;
+  expectedAmount?: number;
+  expectedFormatted?: string;
+  exchangeRateFromUsd?: number;
   baseAmountIdr?: number;
   amountIdr: number;
   uniqueCode?: number;
@@ -65,6 +269,8 @@ export interface VipOrderRecord {
   supporterName: string | null;
   paymentRef: string | null;
   paidAmountIdr: number | null;
+  paidCurrency?: string | null;
+  paidAmountRaw?: number | null;
   deliveredAt?: number | null;
 }
 
@@ -254,7 +460,11 @@ export async function findPendingOrderByAmount(amountIdr: number): Promise<VipOr
     const sql = await ensurePg();
     const rows = (await sql.query(
       `SELECT data FROM hx_vip_orders
-       WHERE status = 'pending' AND amount_idr = $1 AND expires_at > $2
+       WHERE status = 'pending'
+         AND amount_idr = $1
+         AND expires_at > $2
+         AND COALESCE(data->>'currency', 'IDR') = 'IDR'
+         AND COALESCE((data->>'uniqueCode')::int, 0) > 0
        ORDER BY created_at DESC LIMIT 1`,
       [target, Date.now()]
     )) as Array<{ data: unknown }>;
@@ -264,7 +474,13 @@ export async function findPendingOrderByAmount(amountIdr: number): Promise<VipOr
     const code = await redisCommand<string | null>(['GET', `${REDIS_AMOUNT_PREFIX}${target}`]);
     if (!code) return null;
     const order = await getVipOrder(code);
-    if (!order || order.status !== 'pending' || order.amountIdr !== target) {
+    if (
+      !order ||
+      order.status !== 'pending' ||
+      (order.currency || 'IDR') !== 'IDR' ||
+      (order.uniqueCode || 0) <= 0 ||
+      order.amountIdr !== target
+    ) {
       await redisCommand(['DEL', `${REDIS_AMOUNT_PREFIX}${target}`]);
       return null;
     }
@@ -273,7 +489,12 @@ export async function findPendingOrderByAmount(amountIdr: number): Promise<VipOr
   const db = await readLocalVipDb();
   const now = Date.now();
   const found = Object.values(db.orders).find(
-    (o) => o.status === 'pending' && now <= o.expiresAt && o.amountIdr === target
+    (o) =>
+      o.status === 'pending' &&
+      now <= o.expiresAt &&
+      (o.currency || 'IDR') === 'IDR' &&
+      (o.uniqueCode || 0) > 0 &&
+      o.amountIdr === target
   );
   return found || null;
 }
@@ -296,18 +517,39 @@ export async function createVipOrder(opts: {
   planId: VipPlanId;
   discordUserId: string;
   discordUsername: string;
+  currency?: VipCurrencyCode;
 }): Promise<VipOrderRecord> {
   const plan = VIP_PLANS[opts.planId];
   if (!plan) {
     throw new Error('Invalid Premium plan');
   }
+  const rawCurrency = String(opts.currency || 'IDR').trim().toUpperCase();
+  const currency: VipCurrencyCode = isValidVipCurrency(rawCurrency) ? rawCurrency : 'IDR';
+  const currencyCfg = getVipCurrencyConfig(currency);
+
   let code = generateOrderCode();
   for (let i = 0; i < 5; i++) {
     const existing = await getVipOrder(code);
     if (!existing) break;
     code = generateOrderCode();
   }
-  const { amountIdr, uniqueCode } = await reserveUniqueAmount(plan.amountIdr);
+
+  let amountIdr = plan.amountIdr;
+  let uniqueCode = 0;
+  let expectedAmount = plan.amountIdr;
+  let exchangeRateFromUsd: number | undefined;
+
+  if (currency === 'IDR') {
+    const reserved = await reserveUniqueAmount(plan.amountIdr);
+    amountIdr = reserved.amountIdr;
+    uniqueCode = reserved.uniqueCode;
+    expectedAmount = amountIdr;
+  } else {
+    const { rates } = await getLiveUsdRates();
+    expectedAmount = computePlanPrice(plan.id, currency, rates);
+    exchangeRateFromUsd = rates[currency];
+  }
+
   const now = Date.now();
   const order: VipOrderRecord = {
     orderCode: code,
@@ -315,6 +557,11 @@ export async function createVipOrder(opts: {
     planLabel: plan.label,
     durationDays: plan.durationDays,
     ttlHours: plan.ttlHours,
+    currency,
+    regionLabel: currencyCfg.label,
+    expectedAmount,
+    expectedFormatted: formatVipAmount(currency, expectedAmount),
+    exchangeRateFromUsd,
     baseAmountIdr: plan.amountIdr,
     amountIdr,
     uniqueCode,
@@ -329,10 +576,12 @@ export async function createVipOrder(opts: {
     supporterName: null,
     paymentRef: null,
     paidAmountIdr: null,
+    paidCurrency: null,
+    paidAmountRaw: null,
     deliveredAt: null,
   };
   await saveVipOrder(order);
-  if (isRedisConfigured()) {
+  if (isRedisConfigured() && currency === 'IDR' && uniqueCode > 0) {
     await redisCommand(['SET', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`, order.orderCode, 'EX', Math.floor(ORDER_TTL_MS / 1000)]);
   }
   return order;
@@ -378,6 +627,9 @@ export async function fulfillVipOrder(opts: {
   amountIdr: number;
   supporterName: string;
   paymentRef: string | null;
+  paidCurrency?: string;
+  paidAmount?: number;
+  settledAmountIdr?: number;
 }): Promise<{ ok: boolean; reason: string; order?: VipOrderRecord; alreadyPaid?: boolean }> {
   const order = await getVipOrder(opts.orderCode);
   if (!order) {
@@ -386,11 +638,62 @@ export async function fulfillVipOrder(opts: {
   if (order.status === 'paid' && order.issuedKey) {
     return { ok: true, reason: 'already_paid', order, alreadyPaid: true };
   }
-  if (opts.amountIdr < order.amountIdr) {
-    return { ok: false, reason: `insufficient_amount_${opts.amountIdr}_lt_${order.amountIdr}`, order };
+
+  const plan = VIP_PLANS[order.planId];
+  const orderCurrency: VipCurrencyCode =
+    order.currency && isValidVipCurrency(order.currency) ? order.currency : 'IDR';
+  const txCurrency = String(opts.paidCurrency || 'IDR').trim().toUpperCase();
+  const txAmount =
+    typeof opts.paidAmount === 'number' && Number.isFinite(opts.paidAmount) && opts.paidAmount > 0
+      ? opts.paidAmount
+      : opts.amountIdr;
+  const baseIdr = order.baseAmountIdr || plan.amountIdr;
+
+  if (orderCurrency === 'IDR' && txCurrency === 'IDR') {
+    if (Math.round(txAmount) < order.amountIdr) {
+      return { ok: false, reason: `insufficient_amount_${Math.round(txAmount)}_lt_${order.amountIdr}`, order };
+    }
+  } else if (txCurrency === orderCurrency) {
+    const minRequired = Number(((order.expectedAmount ?? plan.prices[orderCurrency]) * 0.95).toFixed(2));
+    if (txAmount < minRequired) {
+      return { ok: false, reason: `insufficient_amount_${txCurrency}_${txAmount}_lt_${minRequired}`, order };
+    }
+  } else if (txCurrency === 'IDR') {
+    const minIdr = Math.round(baseIdr * 0.85);
+    if (Math.round(txAmount) < minIdr) {
+      return { ok: false, reason: `insufficient_amount_IDR_${Math.round(txAmount)}_lt_${minIdr}`, order };
+    }
+  } else if (isValidVipCurrency(txCurrency)) {
+    const { rates } = await getLiveUsdRates();
+    const expectedTxAmount = computePlanPrice(order.planId, txCurrency, rates);
+    const minRequired = Number((expectedTxAmount * 0.95).toFixed(2));
+    if (txAmount < minRequired) {
+      return { ok: false, reason: `insufficient_amount_${txCurrency}_${txAmount}_lt_${minRequired}`, order };
+    }
+  } else if (opts.settledAmountIdr && opts.settledAmountIdr > 0) {
+    const minIdr = Math.round(baseIdr * 0.85);
+    if (Math.round(opts.settledAmountIdr) < minIdr) {
+      return {
+        ok: false,
+        reason: `insufficient_settled_IDR_${Math.round(opts.settledAmountIdr)}_lt_${minIdr}`,
+        order,
+      };
+    }
+  } else {
+    return { ok: false, reason: `unsupported_currency_${txCurrency}`, order };
   }
 
-  const note = `SociaBuzz ${order.orderCode} • ${order.planLabel} • ${order.discordUsername}`.slice(0, 120);
+  const paidIdr =
+    txCurrency === 'IDR'
+      ? Math.round(txAmount)
+      : opts.settledAmountIdr && opts.settledAmountIdr > 0
+        ? Math.round(opts.settledAmountIdr)
+        : order.amountIdr;
+
+  const note = `SociaBuzz ${order.orderCode} • ${order.planLabel} (${txCurrency} ${txAmount}) • ${order.discordUsername}`.slice(
+    0,
+    120
+  );
   const keyRec = await createLicenseKey({
     kind: 'vip',
     ttlHours: order.ttlHours,
@@ -405,15 +708,18 @@ export async function fulfillVipOrder(opts: {
   order.keyExpiresAt = keyRec.expiresAt;
   order.supporterName = opts.supporterName.slice(0, 80);
   order.paymentRef = opts.paymentRef ? opts.paymentRef.slice(0, 120) : null;
-  order.paidAmountIdr = opts.amountIdr;
+  order.paidAmountIdr = paidIdr;
+  order.paidCurrency = txCurrency;
+  order.paidAmountRaw = txAmount;
   order.deliveredAt = null;
 
   await saveVipOrder(order);
   if (isRedisConfigured()) {
-    await redisPipeline([
-      ['SADD', REDIS_UNDELIVERED_SET, order.orderCode],
-      ['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`],
-    ]);
+    const cmds: Array<(string | number)[]> = [['SADD', REDIS_UNDELIVERED_SET, order.orderCode]];
+    if ((order.uniqueCode || 0) > 0) {
+      cmds.push(['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`]);
+    }
+    await redisPipeline(cmds);
   }
   return { ok: true, reason: 'fulfilled', order };
 }

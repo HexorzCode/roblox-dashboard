@@ -9,12 +9,44 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-function parseAmount(raw: unknown): number {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.round(raw);
+function parseWebhookAmount(raw: unknown, currency: string): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return currency === 'IDR' ? Math.round(raw) : Number(raw.toFixed(2));
+  }
   if (typeof raw === 'string') {
-    const cleaned = raw.replace(/[^0-9.]/g, '');
-    const n = Number(cleaned);
-    if (Number.isFinite(n)) return Math.round(n);
+    const stripped = raw.replace(/[^0-9.,]/g, '').trim();
+    if (!stripped) return 0;
+
+    if (currency === 'IDR') {
+      // Handle Indonesian thousands separators (e.g. "10.147") and trailing decimals (e.g. "50000.00" or "50.000,00").
+      let normalized = stripped;
+      if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(stripped)) {
+        normalized = stripped.replace(/\./g, '').replace(',', '.');
+      } else if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(stripped)) {
+        normalized = stripped.replace(/,/g, '');
+      } else if (stripped.includes(',') && !stripped.includes('.')) {
+        normalized = /^\d+,\d{1,2}$/.test(stripped)
+          ? stripped.replace(',', '.')
+          : stripped.replace(/,/g, '');
+      }
+      const n = Number(normalized);
+      return Number.isFinite(n) ? Math.round(n) : 0;
+    }
+
+    // Decimal currencies (USD, MYR, SGD, EUR, GBP, PHP):
+    let normalized = stripped;
+    if (stripped.includes(',') && stripped.includes('.')) {
+      normalized =
+        stripped.lastIndexOf(',') > stripped.lastIndexOf('.')
+          ? stripped.replace(/\./g, '').replace(',', '.')
+          : stripped.replace(/,/g, '');
+    } else if (stripped.includes(',')) {
+      normalized = /,\d{1,2}$/.test(stripped)
+        ? stripped.replace(',', '.')
+        : stripped.replace(/,/g, '');
+    }
+    const n = Number(normalized);
+    return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
   }
   return 0;
 }
@@ -55,20 +87,27 @@ export async function POST(req: Request) {
   const paymentRef = paymentRefRaw != null ? String(paymentRefRaw) : null;
 
   // Prefer gross amount (`amount_raw` / `amount`) over `amount_settled` so gateway fees don't reject valid orders.
-  const amountIdr =
-    parseAmount(data.amount_raw) ||
-    parseAmount(data.amount) ||
-    parseAmount(data.total_amount) ||
-    parseAmount(data.amount_settled) ||
-    parseAmount(payload.amount_raw) ||
-    parseAmount(payload.amount);
+  const paidAmount =
+    parseWebhookAmount(data.amount_raw, currency) ||
+    parseWebhookAmount(data.amount, currency) ||
+    parseWebhookAmount(data.total_amount, currency) ||
+    parseWebhookAmount(data.amount_settled, currency) ||
+    parseWebhookAmount(payload.amount_raw, currency) ||
+    parseWebhookAmount(payload.amount, currency);
+
+  const rawSettledIdr =
+    currency !== 'IDR'
+      ? parseWebhookAmount(data.amount_settled ?? payload.amount_settled, 'IDR')
+      : Math.round(paidAmount);
+  const settledAmountIdr = currency !== 'IDR' && rawSettledIdr >= 1000 ? rawSettledIdr : 0;
+  const amountIdr = currency === 'IDR' ? Math.round(paidAmount) : settledAmountIdr;
 
   let orderCode = extractOrderCode(message);
   let matchedBy: 'order_code' | 'unique_amount' | null = orderCode ? 'order_code' : null;
 
-  // Fallback: match by exact unique nominal (e.g. Rp30.147) so buyers don't even have to type the order code!
-  if (!orderCode && amountIdr > 0) {
-    const byAmount = await findPendingOrderByAmount(amountIdr);
+  // Fallback: match by exact unique nominal only for IDR orders (foreign currencies require HEX-XXXXX order code).
+  if (!orderCode && currency === 'IDR' && paidAmount > 0) {
+    const byAmount = await findPendingOrderByAmount(Math.round(paidAmount));
     if (byAmount) {
       orderCode = byAmount.orderCode;
       matchedBy = 'unique_amount';
@@ -88,13 +127,17 @@ export async function POST(req: Request) {
       ok: true,
       matched: false,
       reason: 'missing_order_code',
-      receivedAmount: amountIdr,
+      receivedCurrency: currency,
+      receivedAmount: paidAmount,
     });
   }
 
   const res = await fulfillVipOrder({
     orderCode,
     amountIdr,
+    paidCurrency: currency,
+    paidAmount,
+    settledAmountIdr,
     supporterName,
     paymentRef,
   });
@@ -114,7 +157,8 @@ export async function POST(req: Request) {
       orderCode,
       matchedBy,
       reason: res.reason,
-      receivedAmount: amountIdr,
+      receivedCurrency: currency,
+      receivedAmount: paidAmount,
     });
   }
 
@@ -126,6 +170,7 @@ export async function POST(req: Request) {
     orderCode,
     planId: res.order?.planId,
     durationDays: res.order?.durationDays,
+    currency: res.order?.paidCurrency || currency,
     status: res.order?.status,
   });
 }
