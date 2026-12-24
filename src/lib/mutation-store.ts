@@ -13,9 +13,8 @@ import type {
 export const DEFAULT_PLACE_ID = 86473586185495;
 export const DEFAULT_TTL_SEC = 0; // 0 = no arbitrary timer expiry; expires only on night reset or client hop ACK
 export const MAX_NIGHT_TTL_SEC = 4 * 3600;
-export const MAX_BATCH = 50;
-export const MAX_STORED_SIGNALS = 300;
-export const PRUNE_AFTER_EXPIRED_SEC = 7200;
+export const MAX_BATCH = 200;
+export const PRUNE_AFTER_EXPIRED_SEC = 0; // delete immediately once night-reset expires or claimed/taken
 export const PRUNE_MAX_AGE_SEC = 86400;
 
 const LOCAL_FILE = path.join(process.cwd(), 'mutations.json');
@@ -130,10 +129,9 @@ function withEffectiveStatus(rec: MutationSignalRecord, nowSec: number): Mutatio
 }
 
 function shouldPruneSignal(rec: MutationSignalRecord, nowSec: number): boolean {
-  const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
   const hardCutoff = nowSec - PRUNE_MAX_AGE_SEC;
-  if (rec.expiresAt > 0 && rec.expiresAt < cutoff) return true;
-  if (rec.status !== 'active' && rec.detectedAt < cutoff) return true;
+  if (rec.expiresAt > 0 && rec.expiresAt <= nowSec) return true;
+  if (rec.status !== 'active') return true;
   if (rec.detectedAt < hardCutoff) return true;
   return false;
 }
@@ -238,23 +236,13 @@ export interface MutationListFilters {
 }
 
 async function prunePgSignals(sql: Awaited<ReturnType<typeof ensurePg>>, nowSec: number): Promise<void> {
-  const cutoff = nowSec - PRUNE_AFTER_EXPIRED_SEC;
   const hardCutoff = nowSec - PRUNE_MAX_AGE_SEC;
   await sql.query(
     `DELETE FROM hx_mutation_signals
-     WHERE (expires_at > 0 AND expires_at < $1)
-        OR (status <> 'active' AND detected_at < $1)
+     WHERE (expires_at > 0 AND expires_at <= $1)
+        OR status <> 'active'
         OR detected_at < $2`,
-    [cutoff, hardCutoff]
-  );
-  await sql.query(
-    `DELETE FROM hx_mutation_signals
-     WHERE id IN (
-       SELECT id FROM hx_mutation_signals
-       ORDER BY detected_at DESC
-       OFFSET $1
-     )`,
-    [MAX_STORED_SIGNALS]
+    [nowSec, hardCutoff]
   );
 }
 
@@ -354,11 +342,10 @@ export async function upsertMutationSignals(
         if (parsed) entries.push(parsed);
       }
     }
-    const sorted = entries.sort((a, b) => b.detectedAt - a.detectedAt);
     const toDelete: string[] = [];
-    for (let i = 0; i < sorted.length; i++) {
-      if (i >= MAX_STORED_SIGNALS || shouldPruneSignal(sorted[i], nowSec)) {
-        toDelete.push(sorted[i].id);
+    for (let i = 0; i < entries.length; i++) {
+      if (shouldPruneSignal(entries[i], nowSec)) {
+        toDelete.push(entries[i].id);
       }
     }
     if (toDelete.length > 0) {
@@ -376,10 +363,9 @@ export async function upsertMutationSignals(
       map.set(r.id, r);
     }
   }
-  const sorted = Array.from(map.values()).sort((a, b) => b.detectedAt - a.detectedAt);
-  for (let i = 0; i < sorted.length; i++) {
-    if (i >= MAX_STORED_SIGNALS || shouldPruneSignal(sorted[i], nowSec)) {
-      map.delete(sorted[i].id);
+  for (const [id, rec] of map.entries()) {
+    if (shouldPruneSignal(rec, nowSec)) {
+      map.delete(id);
     }
   }
   saveLocalMap(map);
@@ -391,7 +377,9 @@ export async function listMutationSignals(
 ): Promise<MutationSignalRecord[]> {
   const nowSec = Math.floor(Date.now() / 1000);
   const statusFilter = filters.status || 'active';
-  const limit = Math.min(Math.max(Math.floor(Number(filters.limit) || 50), 1), 200);
+  const rawLimit = Number(filters.limit);
+  const hasLimit = Number.isFinite(rawLimit) && rawLimit > 0;
+  const limit = hasLimit ? Math.floor(rawLimit) : 0;
   const minSize = Number(filters.minSize);
   const hasMinSize = Number.isFinite(minSize) && minSize > 0;
   const placeId = Number(filters.placeId);
@@ -418,6 +406,7 @@ export async function listMutationSignals(
   let records: MutationSignalRecord[] = [];
   if (isPostgresConfigured()) {
     const sql = await ensurePg();
+    await prunePgSignals(sql, nowSec).catch(() => {});
     const conds: string[] = [];
     const params: unknown[] = [];
     if (hasPlace) {
@@ -446,13 +435,16 @@ export async function listMutationSignals(
       conds.push(`(status = 'expired' OR (status = 'active' AND expires_at > 0 AND expires_at <= $${params.length}))`);
     }
     const whereClause = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
-    const fetchCap = wantedMuts.length > 0 ? 200 : limit;
-    params.push(fetchCap);
+    let limitClause = '';
+    if (hasLimit && wantedMuts.length === 0) {
+      params.push(limit);
+      limitClause = `LIMIT $${params.length}`;
+    }
     const rows = (await sql.query(
       `SELECT data, status, expires_at FROM hx_mutation_signals
        ${whereClause}
        ORDER BY detected_at DESC
-       LIMIT $${params.length}`,
+       ${limitClause}`,
       params
     )) as Array<{ data: unknown; status: string; expires_at: number | string }>;
     for (const row of rows) {
@@ -464,25 +456,44 @@ export async function listMutationSignals(
     }
   } else if (isRedisConfigured()) {
     const rawAll = await redisCommand<unknown>(['HGETALL', REDIS_SIGNALS_KEY]);
+    const staleIds: string[] = [];
     if (Array.isArray(rawAll)) {
       for (let i = 0; i + 1 < rawAll.length; i += 2) {
         try {
           const parsed = JSON.parse(String(rawAll[i + 1])) as MutationSignalRecord;
           const norm = normalizeMutationSignalInput(parsed, nowSec);
-          if (norm) records.push(withEffectiveStatus(norm, nowSec));
+          if (norm) {
+            if (shouldPruneSignal(norm, nowSec)) {
+              staleIds.push(norm.id);
+            } else {
+              records.push(withEffectiveStatus(norm, nowSec));
+            }
+          } else {
+            staleIds.push(String(rawAll[i]));
+          }
         } catch {
-          // skip corrupt entry
+          staleIds.push(String(rawAll[i]));
         }
       }
     }
+    if (staleIds.length > 0) {
+      await redisCommand(['HDEL', REDIS_SIGNALS_KEY, ...staleIds]).catch(() => {});
+    }
   } else {
     const map = loadLocalMap();
-    for (const rec of map.values()) {
-      records.push(withEffectiveStatus(rec, nowSec));
+    let prunedAny = false;
+    for (const [id, rec] of map.entries()) {
+      if (shouldPruneSignal(rec, nowSec)) {
+        map.delete(id);
+        prunedAny = true;
+      } else {
+        records.push(withEffectiveStatus(rec, nowSec));
+      }
     }
+    if (prunedAny) saveLocalMap(map);
   }
 
-  return records
+  const filtered = records
     .filter((r) => {
       if (statusFilter !== 'all' && r.status !== statusFilter) return false;
       if (hasPlace && r.placeId !== Math.floor(placeId)) return false;
@@ -492,8 +503,8 @@ export async function listMutationSignals(
       if (!matchesMutationFilter(r.mutation, wantedMuts)) return false;
       return true;
     })
-    .sort((a, b) => b.detectedAt - a.detectedAt)
-    .slice(0, limit);
+    .sort((a, b) => b.detectedAt - a.detectedAt);
+  return hasLimit ? filtered.slice(0, limit) : filtered;
 }
 
 export async function updateMutationSignalStatus(
@@ -641,6 +652,49 @@ export async function deleteMutationSignal(id: string): Promise<boolean> {
   const existed = map.delete(cleanId);
   if (existed) saveLocalMap(map);
   return existed;
+}
+
+export async function deleteMutationSignalsByJobId(jobId: string): Promise<number> {
+  const cleanJobId = jobId.trim();
+  if (!cleanJobId) return 0;
+  if (isPostgresConfigured()) {
+    const sql = await ensurePg();
+    const rows = (await sql.query(
+      `DELETE FROM hx_mutation_signals WHERE job_id = $1 RETURNING id`,
+      [cleanJobId]
+    )) as Array<{ id: string }>;
+    return rows.length;
+  }
+  if (isRedisConfigured()) {
+    const rawAll = await redisCommand<unknown>(['HGETALL', REDIS_SIGNALS_KEY]);
+    const toDelete: string[] = [];
+    if (Array.isArray(rawAll)) {
+      for (let i = 0; i + 1 < rawAll.length; i += 2) {
+        try {
+          const parsed = JSON.parse(String(rawAll[i + 1])) as MutationSignalRecord;
+          if (parsed.jobId === cleanJobId) {
+            toDelete.push(String(rawAll[i]));
+          }
+        } catch {
+          // skip corrupt entry
+        }
+      }
+    }
+    if (toDelete.length > 0) {
+      await redisCommand(['HDEL', REDIS_SIGNALS_KEY, ...toDelete]);
+    }
+    return toDelete.length;
+  }
+  const map = loadLocalMap();
+  let removed = 0;
+  for (const [id, rec] of map.entries()) {
+    if (rec.jobId === cleanJobId) {
+      map.delete(id);
+      removed += 1;
+    }
+  }
+  if (removed > 0) saveLocalMap(map);
+  return removed;
 }
 
 export async function clearMutationSignals(mode: 'expired' | 'all' = 'expired'): Promise<number> {

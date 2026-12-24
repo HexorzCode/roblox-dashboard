@@ -2,9 +2,8 @@ import { jsonResponse, optionsResponse } from '@/lib/http';
 import { checkMemoryRateLimit, getClientIp, sha256Hex } from '@/lib/key-store';
 import {
   authorizeMutationRequest,
-  redactMutationSignal,
-  updateMutationSignalStatus,
-  updateMutationSignalsByJobId,
+  deleteMutationSignal,
+  deleteMutationSignalsByJobId,
 } from '@/lib/mutation-store';
 import type { MutationSignalStatus } from '@/types/dashboard';
 
@@ -17,7 +16,7 @@ export async function OPTIONS() {
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  if (!checkMemoryRateLimit(`mut-ack:${sha256Hex(ip).slice(0, 16)}`, 180, 60)) {
+  if (!checkMemoryRateLimit(`mut-ack:${sha256Hex(ip).slice(0, 16)}`, 600, 60)) {
     return jsonResponse({ ok: false, error: 'Rate limited.' }, 429);
   }
 
@@ -72,9 +71,7 @@ export async function POST(req: Request) {
       if (!jobId) {
         return jsonResponse({ ok: false, error: 'Missing jobId for server ACK.' }, 400);
       }
-      const updatedList = await updateMutationSignalsByJobId(jobId, mappedStatus, {
-        onlyActive: true,
-      });
+      const deletedCount = await deleteMutationSignalsByJobId(jobId);
       return jsonResponse({
         ok: true,
         scope: 'server',
@@ -82,8 +79,8 @@ export async function POST(req: Request) {
         ack: rawStatus,
         reason: reasonRaw || null,
         status: mappedStatus,
-        updatedCount: updatedList.length,
-        signals: updatedList.map(redactMutationSignal),
+        deleted: true,
+        updatedCount: deletedCount,
       });
     }
 
@@ -91,25 +88,15 @@ export async function POST(req: Request) {
       return jsonResponse({ ok: false, error: 'Missing signal id or jobId.' }, 400);
     }
 
-    const updated = await updateMutationSignalStatus(id, mappedStatus);
-    if (!updated) {
-      return jsonResponse({
-        ok: true,
-        scope: 'signal',
-        id,
-        ack: rawStatus,
-        status: mappedStatus,
-        alreadyGone: true,
-      });
-    }
-
+    const deleted = await deleteMutationSignal(id);
     return jsonResponse({
       ok: true,
       scope: 'signal',
       id,
       ack: rawStatus,
       status: mappedStatus,
-      signal: redactMutationSignal(updated),
+      deleted,
+      alreadyGone: !deleted,
     });
   } catch (err) {
     return jsonResponse(

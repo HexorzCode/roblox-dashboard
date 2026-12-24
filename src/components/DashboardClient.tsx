@@ -150,7 +150,7 @@ export default function DashboardClient({
     try {
       const [accRes, mutRes] = await Promise.allSettled([
         fetch('/api/accounts', { cache: 'no-store' }),
-        fetch('/api/mutations?status=all&limit=100', { cache: 'no-store' }),
+        fetch('/api/mutations?status=all', { cache: 'no-store' }),
       ]);
       if (accRes.status === 'rejected') throw accRes.reason;
       const res = accRes.value;

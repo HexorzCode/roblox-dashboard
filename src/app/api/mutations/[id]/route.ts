@@ -43,6 +43,15 @@ export async function PATCH(
       );
     }
 
+    if (statusRaw === 'claimed' || statusRaw === 'expired') {
+      const deleted = await deleteMutationSignal(cleanId);
+      return jsonResponse({
+        ok: true,
+        deleted,
+        signal: { id: cleanId, status: statusRaw },
+      });
+    }
+
     const updated = await updateMutationSignalStatus(
       cleanId,
       statusRaw as MutationSignalStatus

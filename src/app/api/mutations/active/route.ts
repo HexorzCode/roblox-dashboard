@@ -15,7 +15,7 @@ export async function OPTIONS() {
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  if (!checkMemoryRateLimit(`mut-get:${sha256Hex(ip).slice(0, 16)}`, 240, 60)) {
+  if (!checkMemoryRateLimit(`mut-get:${sha256Hex(ip).slice(0, 16)}`, 600, 60)) {
     return jsonResponse({ ok: false, error: 'Rate limited.' }, 429);
   }
 
@@ -48,7 +48,7 @@ export async function GET(req: Request) {
       minSize: Number.isFinite(minSizeRaw) && minSizeRaw > 0 ? minSizeRaw : undefined,
       placeId: Number.isFinite(placeIdRaw) && placeIdRaw > 0 ? placeIdRaw : undefined,
       since: Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined,
-      limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 50,
+      limit: Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : undefined,
       jobId,
     });
 

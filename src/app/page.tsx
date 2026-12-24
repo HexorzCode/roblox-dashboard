@@ -22,7 +22,7 @@ export default async function HomePage() {
 
   const [snapshot, initialMutations] = await Promise.all([
     getSnapshot(),
-    listMutationSignals({ status: 'all', limit: 100 })
+    listMutationSignals({ status: 'all' })
       .then((rows) => rows.map(redactMutationSignal))
       .catch(() => []),
   ]);
