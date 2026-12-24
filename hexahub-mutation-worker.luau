@@ -1231,46 +1231,31 @@ local function warmLocalScriptCache()
 	if not state.autoResume or type(fnWriteFile) ~= "function" then
 		return
 	end
-	if type(_G.__HexaMutationWorkerSource) == "string" and #_G.__HexaMutationWorkerSource > 500 then
-		ensureDir()
-		pcall(fnWriteFile, SCRIPT_CACHE_PATH, _G.__HexaMutationWorkerSource)
-		return
-	end
-	local hasValidCache = false
-	if type(fnIsFile) == "function" and type(fnReadFile) == "function" then
-		local okEx, ex = pcall(fnIsFile, SCRIPT_CACHE_PATH)
-		if okEx and ex then
-			local okR, cur = pcall(fnReadFile, SCRIPT_CACHE_PATH)
-			if okR and type(cur) == "string" and #cur > 500 then
-				hasValidCache = true
-			end
-		end
-	end
-	if hasValidCache then
-		return
-	end
 	local url = trimStr(state.workerScriptUrl)
-	if url == "" or not string.find(url, "^https?://") then
-		return
-	end
 	local src: string? = nil
-	if type(fnRequest) == "function" then
-		local okReq, res = pcall(fnRequest, { Url = url, Method = "GET" })
-		if okReq and type(res) == "table" then
-			local sc = tonumber(res.StatusCode or res.statusCode) or 0
-			local b = if type(res.Body) == "string" then res.Body elseif type(res.body) == "string" then res.body else ""
-			if (sc == 0 or (sc >= 200 and sc <= 299)) and #b > 500 then
-				src = b
+	if url ~= "" and string.find(url, "^https?://") then
+		local bustUrl = url .. (if string.find(url, "?", 1, true) then "&t=" else "?t=") .. tostring(os.time())
+		if type(fnRequest) == "function" then
+			local okReq, res = pcall(fnRequest, { Url = bustUrl, Method = "GET" })
+			if okReq and type(res) == "table" then
+				local sc = tonumber(res.StatusCode or res.statusCode) or 0
+				local b = if type(res.Body) == "string" then res.Body elseif type(res.body) == "string" then res.body else ""
+				if (sc == 0 or (sc >= 200 and sc <= 299)) and #b > 500 then
+					src = b
+				end
+			end
+		end
+		if not src then
+			local okGet, raw = pcall(function()
+				return (game :: any):HttpGet(bustUrl)
+			end)
+			if okGet and type(raw) == "string" and #raw > 500 then
+				src = raw
 			end
 		end
 	end
-	if not src then
-		local okGet, raw = pcall(function()
-			return (game :: any):HttpGet(url)
-		end)
-		if okGet and type(raw) == "string" and #raw > 500 then
-			src = raw
-		end
+	if not src and type(_G.__HexaMutationWorkerSource) == "string" and #_G.__HexaMutationWorkerSource > 500 then
+		src = _G.__HexaMutationWorkerSource
 	end
 	if src then
 		ensureDir()
@@ -1290,24 +1275,20 @@ local function buildResumeBootstrapCode(): string
 	local u = %q
 	local ls = loadstring
 	local src = nil
-	if type(isfile) == "function" and type(readfile) == "function" then
-		local okEx, ex = pcall(isfile, p)
-		if okEx and ex then
-			local okR, raw = pcall(readfile, p)
-			if okR and type(raw) == "string" and #raw > 500 then src = raw end
-		end
-	end
-	if not src and u ~= "" then
+	-- Remote-first fetch so workers always auto-update on server hop
+	if u ~= "" then
+		local bu = u .. (string.find(u, "?", 1, true) and "&t=" or "?t=") .. tostring(os.time())
 		local rf = request or http_request or (type(http) == "table" and http.request)
 		if type(rf) == "function" then
-			local okReq, res = pcall(rf, { Url = u, Method = "GET" })
+			local okReq, res = pcall(rf, { Url = bu, Method = "GET" })
 			if okReq and type(res) == "table" then
+				local sc = tonumber(res.StatusCode or res.statusCode) or 0
 				local b = type(res.Body) == "string" and res.Body or (type(res.body) == "string" and res.body or "")
-				if #b > 500 then src = b end
+				if (sc == 0 or (sc >= 200 and sc <= 299)) and #b > 500 then src = b end
 			end
 		end
 		if not src then
-			local okG, rawG = pcall(function() return game:HttpGet(u) end)
+			local okG, rawG = pcall(function() return game:HttpGet(bu) end)
 			if okG and type(rawG) == "string" and #rawG > 500 then src = rawG end
 		end
 		if src and type(writefile) == "function" then
@@ -1316,6 +1297,14 @@ local function buildResumeBootstrapCode(): string
 				if okF and not exF then pcall(makefolder, "HexaHubV2") end
 			end
 			pcall(writefile, p, src)
+		end
+	end
+	-- Fallback to local cache only if remote fetch failed
+	if not src and type(isfile) == "function" and type(readfile) == "function" then
+		local okEx, ex = pcall(isfile, p)
+		if okEx and ex then
+			local okR, raw = pcall(readfile, p)
+			if okR and type(raw) == "string" and #raw > 500 then src = raw end
 		end
 	end
 	if src and type(ls) == "function" then
