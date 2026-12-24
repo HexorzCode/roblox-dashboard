@@ -134,12 +134,18 @@ export interface VerifyKeyResult {
     | 'hwid_required'
     | 'hwid_not_found'
     | 'hwid_mismatch'
-    | 'rate_limited';
+    | 'rate_limited'
+    | 'same_key'
+    | 'already_permanent'
+    | 'downgrade_blocked'
+    | 'free_still_active';
   message: string;
   key?: string;
   recoveredByHwid?: boolean;
   type?: KeyKind;
   expiresAt?: number | null;
   remainingSec?: number | null;
+  extended?: boolean;
+  addedSec?: number | null;
   note?: string;
 }

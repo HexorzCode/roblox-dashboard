@@ -1391,6 +1391,210 @@ export async function verifyLicenseKey(opts: {
   };
 }
 
+function formatAddedDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  if (days > 0) {
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+  return `${Math.max(1, mins)}m`;
+}
+
+function matchesDeviceBinding(
+  rec: LicenseKeyRecord,
+  cleanHwid: string,
+  cleanClientId: string
+): boolean {
+  if (!rec.bindHwid || !rec.hwidHash) {
+    return true;
+  }
+  const primaryId = cleanHwid || cleanClientId;
+  if (!primaryId) {
+    return false;
+  }
+  const legacyHash = sha256Hex(`hwid:${rec.key}:${primaryId}`);
+  const normHash = sha256Hex(`hwid:${rec.key}:${primaryId.toLowerCase()}`);
+  const globalHash = sha256Hex(`device:${primaryId.toLowerCase()}`);
+  const incomingClientIdHash = cleanClientId
+    ? sha256Hex(`cid:${cleanClientId.toLowerCase()}`)
+    : null;
+  const hwidAsClientIdHash = cleanHwid ? sha256Hex(`cid:${cleanHwid.toLowerCase()}`) : null;
+  const clientIdAsGlobalHash = cleanClientId
+    ? sha256Hex(`device:${cleanClientId.toLowerCase()}`)
+    : null;
+
+  const exactLegacyMatch = safeEqual(rec.hwidHash, legacyHash);
+  const exactNormMatch = safeEqual(rec.hwidHash, normHash);
+  const globalMatch = Boolean(rec.hwidHashGlobal && safeEqual(rec.hwidHashGlobal, globalHash));
+  const clientIdMatch = Boolean(
+    rec.clientIdHash &&
+      ((incomingClientIdHash && safeEqual(rec.clientIdHash, incomingClientIdHash)) ||
+        (hwidAsClientIdHash && safeEqual(rec.clientIdHash, hwidAsClientIdHash)))
+  );
+  const crossClientMatch = Boolean(
+    rec.hwidHashGlobal &&
+      clientIdAsGlobalHash &&
+      safeEqual(rec.hwidHashGlobal, clientIdAsGlobalHash)
+  );
+  return exactLegacyMatch || exactNormMatch || globalMatch || clientIdMatch || crossClientMatch;
+}
+
+export async function redeemLicenseKey(opts: {
+  key: string;
+  currentKey?: string;
+  hwid: string;
+  clientId?: string;
+  hwidSource?: string;
+  username?: string;
+  userId?: number | null;
+}): Promise<VerifyKeyResult> {
+  const newKey = normalizeKey(opts.key || '');
+  const currentKey = normalizeKey(opts.currentKey || '');
+  const cleanHwid = normalizeHwidInput(opts.hwid);
+  const cleanClientId = normalizeHwidInput(opts.clientId);
+  const now = Date.now();
+
+  if (!newKey) {
+    return {
+      valid: false,
+      reason: 'missing_key',
+      message: 'Please enter a key first.',
+    };
+  }
+
+  if (currentKey && newKey === currentKey) {
+    return {
+      valid: false,
+      reason: 'same_key',
+      message: 'This key is already your active key.',
+    };
+  }
+
+  const newRec = await getKeyRecord(newKey);
+  if (!newRec) {
+    return { valid: false, reason: 'not_found', message: 'Invalid key. Please get a new key.' };
+  }
+  if (newRec.revoked) {
+    return { valid: false, reason: 'revoked', message: 'This key has been revoked or already redeemed.' };
+  }
+  if (newRec.expiresAt !== null && now >= newRec.expiresAt) {
+    return { valid: false, reason: 'expired', message: 'Key expired. Please get a new key.' };
+  }
+
+  let currentRec: LicenseKeyRecord | null = null;
+  if (currentKey) {
+    const candidate = await getKeyRecord(currentKey);
+    if (
+      candidate &&
+      !candidate.revoked &&
+      (candidate.expiresAt === null || now < candidate.expiresAt) &&
+      matchesDeviceBinding(candidate, cleanHwid, cleanClientId)
+    ) {
+      currentRec = candidate;
+    }
+  }
+
+  // Case A — Active Premium user stacking/extending another Premium key
+  if (currentRec && currentRec.kind === 'vip') {
+    if (newRec.kind !== 'vip') {
+      return {
+        valid: false,
+        reason: 'downgrade_blocked',
+        message: 'You already have an active Premium key. Enter a Premium key to extend duration.',
+      };
+    }
+    if (currentRec.expiresAt === null) {
+      return {
+        valid: false,
+        reason: 'already_permanent',
+        message: 'Your current Premium key is already Permanent! No need to extend.',
+      };
+    }
+    if (!matchesDeviceBinding(newRec, cleanHwid, cleanClientId)) {
+      return {
+        valid: false,
+        reason: 'hwid_mismatch',
+        message: 'This key is already bound to another device (HWID mismatch).',
+      };
+    }
+
+    if (newRec.expiresAt === null) {
+      currentRec.expiresAt = null;
+      currentRec.lastUsedAt = now;
+      newRec.revoked = true;
+      newRec.note = [newRec.note, `Merged (Permanent) into ${currentRec.key}`]
+        .filter(Boolean)
+        .join(' | ')
+        .slice(0, 120);
+      await removeKeyHwidIndex(newRec);
+      await saveKeyRecord(newRec, { skipIndex: true });
+      await saveKeyRecord(currentRec);
+      return {
+        valid: true,
+        extended: true,
+        addedSec: null,
+        key: currentRec.key,
+        type: 'vip',
+        expiresAt: null,
+        remainingSec: null,
+        message: 'Upgraded to Permanent Premium!',
+        note: currentRec.note || undefined,
+      };
+    }
+
+    const addMs = Math.max(0, newRec.expiresAt - now);
+    currentRec.expiresAt = Math.max(now, currentRec.expiresAt) + addMs;
+    currentRec.lastUsedAt = now;
+    newRec.revoked = true;
+    newRec.note = [newRec.note, `Stacked into ${currentRec.key}`]
+      .filter(Boolean)
+      .join(' | ')
+      .slice(0, 120);
+    await removeKeyHwidIndex(newRec);
+    await saveKeyRecord(newRec, { skipIndex: true });
+    await saveKeyRecord(currentRec);
+
+    const addedSec = Math.floor(addMs / 1000);
+    const remSec = Math.max(0, Math.floor((currentRec.expiresAt - now) / 1000));
+    return {
+      valid: true,
+      extended: true,
+      addedSec,
+      key: currentRec.key,
+      type: 'vip',
+      expiresAt: currentRec.expiresAt,
+      remainingSec: remSec,
+      message: `Premium extended! Added +${formatAddedDuration(addedSec)} (total ${formatAddedDuration(remSec)} left).`,
+      note: currentRec.note || undefined,
+    };
+  }
+
+  // Case B — Active Free Tier user trying to redeem another Free key before expiration
+  if (currentRec && currentRec.kind === 'free' && newRec.kind === 'free') {
+    return {
+      valid: false,
+      reason: 'free_still_active',
+      message:
+        'Free Tier cannot extend time. Please redeem a new Free key after your current key expires (or enter a Premium key to upgrade).',
+    };
+  }
+
+  // Case C — Free -> Premium upgrade (or no active currentKey / expired Free key)
+  return verifyLicenseKey({
+    key: newKey,
+    hwid: cleanHwid,
+    clientId: cleanClientId || undefined,
+    hwidSource: opts.hwidSource,
+    username: opts.username,
+    userId: opts.userId,
+  });
+}
+
 export function formatPublicKey(rec: LicenseKeyRecord): PublicKeyView {
   return toPublicView(rec);
 }
