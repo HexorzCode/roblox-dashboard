@@ -331,6 +331,37 @@ export default function UserDashboardClient({
                 <div className="mono ux-muted-sm">
                   @{dashboard.user.username} • {dashboard.user.discordId}
                 </div>
+                {dashboard.user.roles && dashboard.user.roles.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {dashboard.user.roles.map((r) => (
+                      <span
+                        key={r.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 11,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: 'rgba(255,255,255,0.06)',
+                          border: '1px solid rgba(255,255,255,0.12)',
+                          color: '#e2e8f0',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            background: r.color,
+                            display: 'inline-block',
+                          }}
+                        />
+                        {r.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
             <button type="button" className="btn btn-ghost" onClick={handleLogout} disabled={authLoading}>
@@ -463,15 +494,50 @@ export default function UserDashboardClient({
               <strong>{user.displayName}</strong>
               <span className="mono">
                 @{user.username} •{' '}
-                <button
-                  type="button"
-                  className="ux-inline-toggle"
-                  onClick={() => setShowFullKey((v) => !v)}
-                  title="Klik untuk lihat/sembunyikan key"
-                >
-                  {showFullKey ? keyInfo.keyFull : keyInfo.keyMasked}
-                </button>
+                {keyInfo.keyMasked ? (
+                  <button
+                    type="button"
+                    className="ux-inline-toggle"
+                    onClick={() => setShowFullKey((v) => !v)}
+                    title="Klik untuk lihat/sembunyikan key"
+                  >
+                    {showFullKey ? keyInfo.keyFull : keyInfo.keyMasked}
+                  </button>
+                ) : (
+                  <span>Role Sync</span>
+                )}
               </span>
+              {user.roles && user.roles.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                  {user.roles.map((r) => (
+                    <span
+                      key={r.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: 'rgba(255,255,255,0.06)',
+                        border: '1px solid rgba(255,255,255,0.12)',
+                        color: '#e2e8f0',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: r.color,
+                          display: 'inline-block',
+                        }}
+                      />
+                      {r.name}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
             <span className="ux-pill ux-pill-green">
               VIP • {keyInfo.remainingLabel}

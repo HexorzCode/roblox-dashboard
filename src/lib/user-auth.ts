@@ -14,6 +14,8 @@ export interface UserSessionPayload {
   displayName: string;
   avatarInitials: string;
   avatarUrl?: string | null;
+  roleIds?: string[];
+  inGuild?: boolean;
   persona: string;
   isDummy: boolean;
   exp: number;
@@ -145,6 +147,13 @@ export function parseUserSessionValue(
       displayName: String(parsed.displayName || parsed.username || 'User'),
       avatarInitials: String(parsed.avatarInitials || 'HX').slice(0, 2).toUpperCase(),
       avatarUrl: typeof parsed.avatarUrl === 'string' ? parsed.avatarUrl : null,
+      roleIds: Array.isArray(parsed.roleIds)
+        ? parsed.roleIds
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^\d{15,22}$/.test(id))
+            .slice(0, 32)
+        : [],
+      inGuild: typeof parsed.inGuild === 'boolean' ? parsed.inGuild : undefined,
       persona: String(parsed.persona || (parsed.isDummy ? 'vip_active' : 'discord')),
       isDummy: Boolean(parsed.isDummy),
       exp: parsed.exp,

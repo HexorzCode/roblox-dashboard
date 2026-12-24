@@ -242,7 +242,15 @@ export default function AdminDiscordTab({
                     </option>
                   ))
                 ) : (
-                  <option value="1585694110394753257">Premium User</option>
+                  <>
+                    <option value="1584420559658426491">Admin</option>
+                    <option value="1584420562480930846">Moderator</option>
+                    <option value="1585694110394753257">Premium User</option>
+                    <option value="1584420639589269689">Member</option>
+                    <option value="1584558683998789723">Announcement Ping</option>
+                    <option value="1584558685869441044">Script Update Ping</option>
+                    <option value="1584558688033710171">Giveaway Ping</option>
+                  </>
                 )}
               </select>
             </label>

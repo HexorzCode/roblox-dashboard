@@ -1,3 +1,4 @@
+import { resolveDiscordMemberRoles } from './discord-rest';
 import { calcRatePerHour, getStatNum } from './format';
 import {
   findKeysByOwnerDiscordId,
@@ -97,19 +98,40 @@ export async function buildRealUserDashboardData(
   session: UserSessionPayload
 ): Promise<UserDashboardPayload> {
   const now = Date.now();
-  const ownedKeys = await findKeysByOwnerDiscordId(session.discordId);
+  const [ownedKeys, roleInfo] = await Promise.all([
+    findKeysByOwnerDiscordId(session.discordId),
+    resolveDiscordMemberRoles(session.roleIds || []),
+  ]);
   const activeVipKeys = ownedKeys.filter((k) => k.kind === 'vip' && isKeyActive(k, now));
   const activeFreeKeys = ownedKeys.filter((k) => k.kind === 'free' && isKeyActive(k, now));
 
   const primaryKey = activeVipKeys[0] || activeFreeKeys[0] || null;
-  const isPremium = activeVipKeys.length > 0;
+  const hasActiveVipKey = activeVipKeys.length > 0;
+  const isPremium = hasActiveVipKey || roleInfo.hasPremiumRole || roleInfo.isStaff;
+
+  const userProfile = {
+    discordId: session.discordId,
+    username: session.username,
+    displayName: session.displayName,
+    avatarInitials: session.avatarInitials,
+    persona: session.persona,
+    inGuild: session.inGuild,
+    hasPremiumRole: roleInfo.hasPremiumRole,
+    isStaff: roleInfo.isStaff,
+    roles: roleInfo.roles.map((r) => ({
+      id: r.id,
+      name: r.name,
+      color: r.color,
+      kind: r.kind,
+    })),
+  };
 
   let keyInfo: UserKeySummary;
-  if (primaryKey) {
+  if (primaryKey && hasActiveVipKey) {
     const slotCount = Object.keys(primaryKey.users || {}).length;
     keyInfo = {
       hasKey: true,
-      isPremium,
+      isPremium: true,
       keyMasked: maskKeyCode(primaryKey.key),
       keyFull: primaryKey.key,
       kind: primaryKey.kind,
@@ -123,7 +145,41 @@ export async function buildRealUserDashboardData(
       expiresAt: primaryKey.expiresAt,
       remainingLabel: formatRemainingTime(primaryKey.expiresAt, now),
       boundSlotsUsed: slotCount,
-      boundSlotsMax: primaryKey.kind === 'vip' ? Math.max(5, slotCount) : 1,
+      boundSlotsMax: Math.max(5, slotCount),
+    };
+  } else if (roleInfo.hasPremiumRole || roleInfo.isStaff) {
+    keyInfo = {
+      hasKey: Boolean(primaryKey),
+      isPremium: true,
+      keyMasked: primaryKey ? maskKeyCode(primaryKey.key) : null,
+      keyFull: primaryKey ? primaryKey.key : null,
+      kind: 'vip',
+      source: 'discord_role',
+      autoDetected: true,
+      expiresAt: primaryKey?.expiresAt ?? null,
+      remainingLabel: roleInfo.isStaff ? 'Staff / Owner Role' : 'Premium User Role',
+      boundSlotsUsed: primaryKey ? Object.keys(primaryKey.users || {}).length : 0,
+      boundSlotsMax: 5,
+    };
+  } else if (primaryKey) {
+    const slotCount = Object.keys(primaryKey.users || {}).length;
+    keyInfo = {
+      hasKey: true,
+      isPremium: false,
+      keyMasked: maskKeyCode(primaryKey.key),
+      keyFull: primaryKey.key,
+      kind: primaryKey.kind,
+      source:
+        primaryKey.source === 'sociabuzz'
+          ? 'sociabuzz'
+          : primaryKey.source === 'lootlabs'
+            ? 'lootlabs'
+            : 'admin',
+      autoDetected: true,
+      expiresAt: primaryKey.expiresAt,
+      remainingLabel: formatRemainingTime(primaryKey.expiresAt, now),
+      boundSlotsUsed: slotCount,
+      boundSlotsMax: 1,
     };
   } else {
     keyInfo = {
@@ -146,13 +202,7 @@ export async function buildRealUserDashboardData(
       isDummy: false,
       tick: 0,
       serverTime: now,
-      user: {
-        discordId: session.discordId,
-        username: session.username,
-        displayName: session.displayName,
-        avatarInitials: session.avatarInitials,
-        persona: session.persona,
-      },
+      user: userProfile,
       keyInfo,
       totals: {
         pCoin: { current: 0, sessionGain: 0, ratePerHour: 0 },
@@ -273,13 +323,7 @@ export async function buildRealUserDashboardData(
     isDummy: false,
     tick: 0,
     serverTime: now,
-    user: {
-      discordId: session.discordId,
-      username: session.username,
-      displayName: session.displayName,
-      avatarInitials: session.avatarInitials,
-      persona: session.persona,
-    },
+    user: userProfile,
     keyInfo: {
       ...keyInfo,
       boundSlotsUsed: Math.max(keyInfo.boundSlotsUsed, accounts.length),

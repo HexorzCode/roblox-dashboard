@@ -1,5 +1,6 @@
 import https from 'node:https';
 import { NextResponse } from 'next/server';
+import { getDiscordGuildId } from '@/lib/discord-rest';
 import { readCookieFromHeader } from '@/lib/key-auth';
 import {
   buildExternalUrl,
@@ -28,6 +29,10 @@ interface DiscordUserMe {
   username?: string;
   global_name?: string | null;
   avatar?: string | null;
+}
+
+interface DiscordGuildMemberMe {
+  roles?: string[];
 }
 
 function httpsJsonRequest<T>(
@@ -194,12 +199,42 @@ export async function GET(req: Request) {
       ? `https://cdn.discordapp.com/avatars/${encodeURIComponent(discordId)}/${encodeURIComponent(me.avatar)}.png?size=128`
       : null;
 
+    // Fetch live Hexablox Community server roles via OAuth2 guilds.members.read (no bot token needed)
+    let roleIds: string[] = [];
+    let inGuild = false;
+    try {
+      const guildId = getDiscordGuildId();
+      const memberRes = await httpsJsonRequest<DiscordGuildMemberMe>(
+        `https://discord.com/api/v10/users/@me/guilds/${encodeURIComponent(guildId)}/member`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+          },
+          timeoutMs: 10_000,
+        }
+      );
+      if (memberRes.status >= 200 && memberRes.status < 300 && memberRes.data) {
+        inGuild = true;
+        if (Array.isArray(memberRes.data.roles)) {
+          roleIds = memberRes.data.roles
+            .map((id) => String(id || '').trim())
+            .filter((id) => /^\d{15,22}$/.test(id))
+            .slice(0, 32);
+        }
+      }
+    } catch (err) {
+      console.warn('[discord-oauth] guild member role fetch skipped:', err);
+    }
+
     const sessionVal = createUserSessionCookieValue({
       discordId,
       username,
       displayName,
       avatarInitials,
       avatarUrl,
+      roleIds,
+      inGuild,
       persona: 'discord',
       isDummy: false,
     });

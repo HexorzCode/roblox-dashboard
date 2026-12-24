@@ -92,13 +92,20 @@ export interface UserRobloxAccount {
   backpack: UserAccountBackpack;
 }
 
+export interface UserDiscordRole {
+  id: string;
+  name: string;
+  color: string;
+  kind: 'owner' | 'staff' | 'premium' | 'member' | 'ping' | 'other';
+}
+
 export interface UserKeySummary {
   hasKey: boolean;
   isPremium: boolean;
   keyMasked: string | null;
   keyFull: string | null;
   kind: 'vip' | 'free' | 'none';
-  source: 'sociabuzz' | 'admin' | 'lootlabs' | 'none';
+  source: 'sociabuzz' | 'admin' | 'lootlabs' | 'discord_role' | 'none';
   autoDetected: boolean;
   expiresAt: number | null;
   remainingLabel: string;
@@ -116,6 +123,10 @@ export interface UserDashboardPayload {
     displayName: string;
     avatarInitials: string;
     persona: string;
+    inGuild?: boolean;
+    hasPremiumRole?: boolean;
+    isStaff?: boolean;
+    roles?: UserDiscordRole[];
   };
   keyInfo: UserKeySummary;
   totals: UserAccountCurrencies & {
