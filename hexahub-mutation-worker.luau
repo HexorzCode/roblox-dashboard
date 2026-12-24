@@ -1035,7 +1035,15 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 	if url == "" or not string.find(url, "^https?://") then
 		return
 	end
-	local payload = {
+	local placeIdStr = tostring(game.PlaceId)
+	local jobIdStr = tostring(game.JobId or "")
+	local joinUrl = if jobIdStr ~= ""
+		then ("https://hexablox-dashboard.vercel.app/join?placeId=%s&jobId=%s"):format(placeIdStr, HttpService:UrlEncode(jobIdStr))
+		else ("https://hexablox-dashboard.vercel.app/join?placeId=%s"):format(placeIdStr)
+	local jobFieldValue = if jobIdStr ~= ""
+		then ("`%s`\n[Join Game Server](%s)"):format(jobIdStr, joinUrl)
+		else ("[Join Game](%s)"):format(joinUrl)
+	local payload: { [string]: any } = {
 		username = "HexaHub Mutation Worker",
 		embeds = {
 			{
@@ -1044,19 +1052,48 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 				color = 5763719,
 				fields = {
 					{ name = "Worker", value = player.Name, inline = true },
-					{ name = "PlaceId", value = tostring(game.PlaceId), inline = true },
-					{ name = "JobId", value = ("`%s`"):format(game.JobId), inline = false },
+					{ name = "PlaceId", value = placeIdStr, inline = true },
+					{ name = "JobId", value = jobFieldValue, inline = false },
 				},
 				timestamp = (os.date :: any)("!%Y-%m-%dT%H:%M:%SZ"),
 			},
 		},
+		components = {
+			{
+				type = 1,
+				components = {
+					{
+						type = 2,
+						style = 5,
+						label = "Join Game",
+						url = joinUrl,
+					},
+				},
+			},
+		},
 	}
-	pcall(fnRequest, {
-		Url = url,
+	local isDiscordHook = string.find(string.lower(url), "discord%.com/api/webhooks") ~= nil
+		or string.find(string.lower(url), "discordapp%.com/api/webhooks") ~= nil
+	local postUrl = url
+	if isDiscordHook and string.find(string.lower(postUrl), "with_components=", 1, true) == nil then
+		postUrl = postUrl .. (if string.find(postUrl, "?", 1, true) then "&" else "?") .. "with_components=true"
+	end
+	local okReq, res = pcall(fnRequest, {
+		Url = postUrl,
 		Method = "POST",
 		Headers = { ["Content-Type"] = "application/json" },
 		Body = HttpService:JSONEncode(payload),
 	})
+	local code = if okReq and type(res) == "table" then (tonumber(res.StatusCode or res.status_code or res.Status) or 0) else 0
+	if code == 400 and payload.components ~= nil then
+		payload.components = nil
+		pcall(fnRequest, {
+			Url = url,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = HttpService:JSONEncode(payload),
+		})
+	end
 end
 
 -- Server list fetch + anti-429 backoff
