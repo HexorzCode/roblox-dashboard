@@ -746,6 +746,52 @@ export async function fulfillVipOrder(opts: {
   return { ok: true, reason: 'fulfilled', order };
 }
 
+export async function confirmVipOrderManually(opts: {
+  orderCode: string;
+  confirmedBy: string;
+}): Promise<{ ok: boolean; reason: string; order?: VipOrderRecord; alreadyPaid?: boolean }> {
+  const order = await getVipOrder(opts.orderCode);
+  if (!order) {
+    return { ok: false, reason: 'order_not_found' };
+  }
+  if (order.status === 'paid' && order.issuedKey) {
+    return { ok: true, reason: 'already_paid', order, alreadyPaid: true };
+  }
+
+  const confirmedBy = String(opts.confirmedBy || 'Admin').trim().slice(0, 60) || 'Admin';
+  const note = `Manual ${order.orderCode} • ${order.planLabel} • by ${confirmedBy}`.slice(0, 120);
+  const keyRec = await createLicenseKey({
+    kind: 'vip',
+    ttlHours: order.ttlHours,
+    note,
+    bindHwid: true,
+    source: 'sociabuzz',
+  });
+
+  const orderCurrency = order.currency || 'IDR';
+  order.status = 'paid';
+  order.paidAt = Date.now();
+  order.issuedKey = keyRec.key;
+  order.keyExpiresAt = keyRec.expiresAt;
+  order.supporterName = `Manual (${confirmedBy})`.slice(0, 80);
+  order.paymentRef = `MANUAL-${Date.now()}`;
+  order.paidCurrency = orderCurrency;
+  order.paidAmountRaw = order.expectedAmount ?? order.amountIdr;
+  order.paidAmountIdr =
+    orderCurrency === 'IDR' ? order.amountIdr : (order.baseAmountIdr || order.amountIdr);
+  order.deliveredAt = null;
+
+  await saveVipOrder(order);
+  if (isRedisConfigured()) {
+    const cmds: Array<(string | number)[]> = [['SADD', REDIS_UNDELIVERED_SET, order.orderCode]];
+    if ((order.uniqueCode || 0) > 0) {
+      cmds.push(['DEL', `${REDIS_AMOUNT_PREFIX}${order.amountIdr}`]);
+    }
+    await redisPipeline(cmds);
+  }
+  return { ok: true, reason: 'confirmed_manually', order };
+}
+
 export async function listUndeliveredPaidOrders(): Promise<VipOrderRecord[]> {
   if (isPostgresConfigured()) {
     const sql = await ensurePg();
