@@ -288,11 +288,17 @@ end
 
 local fruitToZone: { [string]: number } = {}
 local zoneNames: { [number]: string } = {}
+local fruitOptions: { string } = {}
+local seenFruitOpt: { [string]: boolean } = {}
 if treesModule and type(treesModule.Zones) == "table" then
 	for zIdx, entry in ipairs(treesModule.Zones) do
 		if type(zIdx) == "number" and type(entry) == "table" then
-			if type(entry.Fruit) == "string" then
+			if type(entry.Fruit) == "string" and entry.Fruit ~= "" then
 				fruitToZone[entry.Fruit] = zIdx
+				if not seenFruitOpt[entry.Fruit] then
+					seenFruitOpt[entry.Fruit] = true
+					table.insert(fruitOptions, entry.Fruit)
+				end
 			end
 			if type(entry.Name) == "string" and entry.Name ~= "" then
 				zoneNames[zIdx] = entry.Name
@@ -300,6 +306,23 @@ if treesModule and type(treesModule.Zones) == "table" then
 		end
 	end
 end
+if configModule and type(configModule.Fruits) == "table" then
+	for _, f in ipairs(configModule.Fruits) do
+		if type(f) == "table" and type(f.Name) == "string" and f.Name ~= "" and not seenFruitOpt[f.Name] then
+			seenFruitOpt[f.Name] = true
+			table.insert(fruitOptions, f.Name)
+		end
+	end
+end
+if #fruitOptions == 0 then
+	fruitOptions = { "Quantum Berry", "Zero-G Melon", "Plasma Lemon", "Iron Pinecone", "Neon Avocado", "Brass Acorn", "Star Coconut", "Golden Pepper", "Golden Apple", "Starfruit", "Dragonfruit", "Watermelon", "Strawberry", "Banana", "Apple" }
+end
+table.sort(fruitOptions, function(a, b)
+	local za = fruitToZone[a] or 0
+	local zb = fruitToZone[b] or 0
+	if za ~= zb then return za > zb end
+	return a < b
+end)
 
 local function getZoneName(z: number): string
 	if z > 0 and type(zoneNames[z]) == "string" and zoneNames[z] ~= "" then
@@ -328,9 +351,16 @@ local state = {
 	webhookEnabled = false,
 	webhookUrl = "",
 	signalTtlSec = DEFAULT_SIGNAL_TTL_SEC,
+	-- Server (Dashboard) filters
 	selectedMutations = {} :: { [string]: boolean },
+	selectedFruits = {} :: { [string]: boolean },
 	minGiantPercent = 0,
 	matchModeIdx = 1,
+	-- Discord Webhook filters (independent)
+	discordSelectedMutations = {} :: { [string]: boolean },
+	discordSelectedFruits = {} :: { [string]: boolean },
+	discordMinGiantPercent = 0,
+	discordMatchModeIdx = 1,
 	hopDelaySec = 2.0,
 	foundDelaySec = 2.0,
 	hopsCount = 0,
@@ -350,20 +380,40 @@ local function loadConfig()
 	if type(saved) ~= "table" then
 		return
 	end
-	if type(saved.selectedMutations) == "table" then
+	local function loadBoolSet(raw: any): { [string]: boolean }
 		local clean: { [string]: boolean } = {}
-		for k, v in pairs(saved.selectedMutations) do
-			if type(k) == "string" and v == true then
-				clean[k] = true
+		if type(raw) == "table" then
+			for k, v in pairs(raw) do
+				if type(k) == "string" and v == true then
+					clean[k] = true
+				end
 			end
 		end
-		state.selectedMutations = clean
+		return clean
+	end
+	if type(saved.selectedMutations) == "table" then
+		state.selectedMutations = loadBoolSet(saved.selectedMutations)
+	end
+	if type(saved.selectedFruits) == "table" then
+		state.selectedFruits = loadBoolSet(saved.selectedFruits)
 	end
 	if type(saved.minGiantPercent) == "number" then
 		state.minGiantPercent = math.clamp(math.floor(saved.minGiantPercent), 0, 1000)
 	end
 	if type(saved.matchModeIdx) == "number" then
 		state.matchModeIdx = math.clamp(math.floor(saved.matchModeIdx), 1, #MATCH_MODES)
+	end
+	if type(saved.discordSelectedMutations) == "table" then
+		state.discordSelectedMutations = loadBoolSet(saved.discordSelectedMutations)
+	end
+	if type(saved.discordSelectedFruits) == "table" then
+		state.discordSelectedFruits = loadBoolSet(saved.discordSelectedFruits)
+	end
+	if type(saved.discordMinGiantPercent) == "number" then
+		state.discordMinGiantPercent = math.clamp(math.floor(saved.discordMinGiantPercent), 0, 1000)
+	end
+	if type(saved.discordMatchModeIdx) == "number" then
+		state.discordMatchModeIdx = math.clamp(math.floor(saved.discordMatchModeIdx), 1, #MATCH_MODES)
 	end
 	if type(saved.autoHop) == "boolean" then state.autoHop = saved.autoHop end
 	if type(saved.allZones) == "boolean" then state.allZones = saved.allZones end
@@ -401,8 +451,13 @@ local function saveConfig()
 		webhookUrl = state.webhookUrl,
 		signalTtlSec = state.signalTtlSec,
 		selectedMutations = state.selectedMutations,
+		selectedFruits = state.selectedFruits,
 		minGiantPercent = state.minGiantPercent,
 		matchModeIdx = state.matchModeIdx,
+		discordSelectedMutations = state.discordSelectedMutations,
+		discordSelectedFruits = state.discordSelectedFruits,
+		discordMinGiantPercent = state.discordMinGiantPercent,
+		discordMatchModeIdx = state.discordMatchModeIdx,
 		hopsCount = state.hopsCount,
 		sentCount = state.sentCount,
 	})
@@ -669,8 +724,8 @@ local function buildSignal(kind: string, inst: Instance, zone: number, fruitName
 	}
 end
 
--- Matching logic
-local function evalMutation(inst: Instance): (boolean, number, string)
+-- Matching logic (independent Server & Discord filters)
+local function evalMutationFor(inst: Instance, selectedMuts: { [string]: boolean }): (boolean, number, string)
 	local raw = inst:GetAttribute("Mutation")
 	if type(raw) ~= "string" then
 		return false, 0, "Normal"
@@ -679,7 +734,7 @@ local function evalMutation(inst: Instance): (boolean, number, string)
 	if trimmed == "" or trimmed == "Normal" then
 		return false, 0, "Normal"
 	end
-	local filtering = next(state.selectedMutations) ~= nil
+	local filtering = next(selectedMuts) ~= nil
 	local bestRank = 0
 	local matchedAny = false
 	for part in string.gmatch(trimmed, "[^+]+") do
@@ -687,7 +742,7 @@ local function evalMutation(inst: Instance): (boolean, number, string)
 		if clean ~= "" and clean ~= "Normal" then
 			local r = mutationRank[clean] or 1
 			if r > bestRank then bestRank = r end
-			if not filtering or state.selectedMutations[clean] == true then
+			if not filtering or selectedMuts[clean] == true then
 				matchedAny = true
 			end
 		end
@@ -695,12 +750,22 @@ local function evalMutation(inst: Instance): (boolean, number, string)
 	return matchedAny, bestRank, trimmed
 end
 
-local function matchesTarget(inst: Instance): (boolean, number, string, number)
-	local mutMatched, mutRank, mutLabel = evalMutation(inst)
+local function matchesTargetFor(
+	inst: Instance,
+	fruitName: string,
+	selectedMuts: { [string]: boolean },
+	selectedFruits: { [string]: boolean },
+	minGiant: number,
+	matchModeIdx: number
+): (boolean, number, string, number)
+	if next(selectedFruits) ~= nil and selectedFruits[fruitName] ~= true then
+		return false, 0, "Normal", 0
+	end
+	local mutMatched, mutRank, mutLabel = evalMutationFor(inst, selectedMuts)
 	local giant = math.max(0, tonumber(inst:GetAttribute("Giant")) or 0)
-	local giantEnabled = state.minGiantPercent > 0
-	local giantMatched = giantEnabled and giant >= state.minGiantPercent
-	local mode = MATCH_MODES[state.matchModeIdx] or "Mut OR Giant"
+	local giantEnabled = minGiant > 0
+	local giantMatched = giantEnabled and giant >= minGiant
+	local mode = MATCH_MODES[matchModeIdx] or "Mut OR Giant"
 	local ok = false
 	if mode == "Mut Only" then
 		ok = mutMatched
@@ -714,7 +779,18 @@ local function matchesTarget(inst: Instance): (boolean, number, string, number)
 	return ok, mutRank, mutLabel, giant
 end
 
-local function scanCurrentForest(): ({ MutationSignal }, number, number)
+local function sortSignals(list: { MutationSignal })
+	table.sort(list, function(a, b)
+		local rA = mutationRank[a.mutation] or 0
+		local rB = mutationRank[b.mutation] or 0
+		if rA ~= rB then return rA > rB end
+		if a.sizePercent ~= b.sizePercent then return a.sizePercent > b.sizePercent end
+		if a.zone ~= b.zone then return a.zone > b.zone end
+		return a.fruitName < b.fruitName
+	end)
+end
+
+local function scanCurrentForest(): ({ MutationSignal }, { MutationSignal }, number, number)
 	local zones = getAvailableZones()
 	local maxZone = getMaxZoneForPlayer()
 	local expectedPerZone = if treesModule and type(treesModule.PerZone) == "number" then treesModule.PerZone else 5
@@ -740,14 +816,33 @@ local function scanCurrentForest(): ({ MutationSignal }, number, number)
 
 	local seenTrees: { [Instance]: boolean } = {}
 	local seenFruits: { [Instance]: boolean } = {}
-	local seenIds: { [string]: boolean } = {}
-	local signals: { MutationSignal } = {}
+	local seenServerIds: { [string]: boolean } = {}
+	local seenDiscordIds: { [string]: boolean } = {}
+	local serverSignals: { MutationSignal } = {}
+	local discordSignals: { MutationSignal } = {}
 	local totalTreesStreamed = 0
 
-	local function pushIfNew(sig: MutationSignal)
-		if not seenIds[sig.id] then
-			seenIds[sig.id] = true
-			table.insert(signals, sig)
+	local function evalAndPush(source: string, inst: Instance, z: number, fName: string)
+		local sOk, _sRank, sMut, sGiant = matchesTargetFor(
+			inst, fName, state.selectedMutations, state.selectedFruits, state.minGiantPercent, state.matchModeIdx
+		)
+		local dOk, _dRank, dMut, dGiant = false, 0, "Normal", 0
+		if state.webhookEnabled then
+			dOk, _dRank, dMut, dGiant = matchesTargetFor(
+				inst, fName, state.discordSelectedMutations, state.discordSelectedFruits, state.discordMinGiantPercent, state.discordMatchModeIdx
+			)
+		end
+		if not sOk and not dOk then
+			return
+		end
+		local sig = buildSignal(source, inst, z, fName, if sOk then sMut else dMut, if sOk then sGiant else dGiant)
+		if sOk and not seenServerIds[sig.id] then
+			seenServerIds[sig.id] = true
+			table.insert(serverSignals, sig)
+		end
+		if dOk and not seenDiscordIds[sig.id] then
+			seenDiscordIds[sig.id] = true
+			table.insert(discordSignals, sig)
 		end
 	end
 
@@ -760,11 +855,8 @@ local function scanCurrentForest(): ({ MutationSignal }, number, number)
 					local onlyFor = tree:GetAttribute("OnlyFor")
 					local z = tonumber(tree:GetAttribute("Zone")) or 0
 					if (onlyFor == nil or onlyFor == player.UserId) and z <= maxZone then
-						local matched, _rank, mutLabel, giant = matchesTarget(tree)
-						if matched then
-							local fName = tostring(tree:GetAttribute("Fruit") or "Unknown")
-							pushIfNew(buildSignal("Tree", tree, z, fName, mutLabel, giant))
-						end
+						local fName = tostring(tree:GetAttribute("Fruit") or "Unknown")
+						evalAndPush("Tree", tree, z, fName)
 					end
 				end
 			end
@@ -781,10 +873,7 @@ local function scanCurrentForest(): ({ MutationSignal }, number, number)
 							local fName = tostring(item:GetAttribute("Fruit") or "Unknown")
 							local z = fruitToZone[fName] or 0
 							if z == 0 or z <= maxZone then
-								local matched, _rank, mutLabel, giant = matchesTarget(item)
-								if matched then
-									pushIfNew(buildSignal("Ground", item, z, fName, mutLabel, giant))
-								end
+								evalAndPush("Ground", item, z, fName)
 							end
 						end
 					end
@@ -804,16 +893,10 @@ local function scanCurrentForest(): ({ MutationSignal }, number, number)
 		collectPass()
 	end
 
-	table.sort(signals, function(a, b)
-		local rA = mutationRank[a.mutation] or 0
-		local rB = mutationRank[b.mutation] or 0
-		if rA ~= rB then return rA > rB end
-		if a.sizePercent ~= b.sizePercent then return a.sizePercent > b.sizePercent end
-		if a.zone ~= b.zone then return a.zone > b.zone end
-		return a.fruitName < b.fruitName
-	end)
+	sortSignals(serverSignals)
+	sortSignals(discordSignals)
 
-	return signals, totalTreesStreamed, expectedTotal
+	return serverSignals, discordSignals, totalTreesStreamed, expectedTotal
 end
 
 local function formatSignals(list: { MutationSignal }): string
@@ -1027,13 +1110,13 @@ local function publishToDashboard(signals: { MutationSignal }): (boolean, string
 end
 
 -- Publish 3: Optional Discord Webhook (Bot relay first for native Join Game button, webhook fallback)
-local function sendDiscordWebhook(signals: { MutationSignal })
+local function sendDiscordWebhook(signals: { MutationSignal }): boolean
 	if not state.webhookEnabled or #signals == 0 or type(fnRequest) ~= "function" then
-		return
+		return false
 	end
 	local url = trimStr(state.webhookUrl)
 	if url == "" or not string.find(url, "^https?://") then
-		return
+		return false
 	end
 	local placeIdStr = tostring(game.PlaceId)
 	local jobIdStr = tostring(game.JobId or "")
@@ -1071,7 +1154,7 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 	if okRelay and type(relayRes) == "table" then
 		local rCode = tonumber(relayRes.StatusCode or relayRes.status_code or relayRes.Status) or 0
 		if rCode >= 200 and rCode < 300 then
-			return
+			return true
 		end
 	end
 
@@ -1123,15 +1206,21 @@ local function sendDiscordWebhook(signals: { MutationSignal })
 		Body = HttpService:JSONEncode(payload),
 	})
 	local code = if okReq and type(res) == "table" then (tonumber(res.StatusCode or res.status_code or res.Status) or 0) else 0
+	if code >= 200 and code < 300 then
+		return true
+	end
 	if code == 400 and payload.components ~= nil then
 		payload.components = nil
-		pcall(fnRequest, {
+		local okFb, resFb = pcall(fnRequest, {
 			Url = url,
 			Method = "POST",
 			Headers = { ["Content-Type"] = "application/json" },
 			Body = HttpService:JSONEncode(payload),
 		})
+		local fbCode = if okFb and type(resFb) == "table" then (tonumber(resFb.StatusCode or resFb.status_code or resFb.Status) or 0) else 0
+		return fbCode >= 200 and fbCode < 300
 	end
+	return false
 end
 
 -- Server list fetch + anti-429 backoff
@@ -1376,23 +1465,52 @@ local function scanAndPublish(manual: boolean?): { MutationSignal }
 	end
 	state.scanning = true
 	state.statusText = if manual then "Scanning (manual)..." else "Scanning forest..."
-	local signals, streamed, expected = scanCurrentForest()
+	local serverSignals, discordSignals, streamed, expected = scanCurrentForest()
 	state.scanning = false
-	state.lastResultText = formatSignals(signals)
 
-	if #signals > 0 then
-		local mirrored = writeLocalMirror(signals)
-		local dashOk, dashMsg = publishToDashboard(signals)
-		sendDiscordWebhook(signals)
-		state.statusText = ("Found %d | Dash: %s | Mirror: %s"):format(
-			#signals,
-			if dashOk then dashMsg else ("FAIL(" .. dashMsg .. ")"),
-			if mirrored then "OK" else "OFF"
+	if #serverSignals > 0 or #discordSignals > 0 then
+		local mirrored = false
+		local dashStatus = "0"
+		if #serverSignals > 0 then
+			mirrored = writeLocalMirror(serverSignals)
+			local dashOk, dashMsg = publishToDashboard(serverSignals)
+			dashStatus = if dashOk then ("%d(%s)"):format(#serverSignals, dashMsg) else ("FAIL(%s)"):format(dashMsg)
+		end
+
+		local discordStatus = "OFF"
+		if state.webhookEnabled then
+			if #discordSignals > 0 then
+				local dcOk = sendDiscordWebhook(discordSignals)
+				discordStatus = if dcOk then ("%d OK"):format(#discordSignals) else ("%d FAIL"):format(#discordSignals)
+			else
+				discordStatus = "0"
+			end
+		end
+
+		local previewLines: { string } = {}
+		if #serverSignals > 0 then
+			table.insert(previewLines, ("[Server: %d]\n%s"):format(#serverSignals, formatSignals(serverSignals)))
+		else
+			table.insert(previewLines, "[Server: 0]")
+		end
+		if state.webhookEnabled then
+			if #discordSignals > 0 then
+				table.insert(previewLines, ("[Discord: %d]\n%s"):format(#discordSignals, formatSignals(discordSignals)))
+			else
+				table.insert(previewLines, "[Discord: 0]")
+			end
+		end
+		state.lastResultText = table.concat(previewLines, "\n")
+		state.statusText = ("Dash: %s | DC: %s | Mirror: %s"):format(
+			dashStatus,
+			discordStatus,
+			if mirrored then "OK" else (if #serverSignals > 0 then "OFF" else "-")
 		)
 	else
+		state.lastResultText = formatSignals({})
 		state.statusText = ("No match (%d/%d trees)"):format(streamed, expected)
 	end
-	return signals
+	return if #serverSignals > 0 then serverSignals else discordSignals
 end
 
 -- Expose minimal diagnostic API for MCP testing
@@ -1623,11 +1741,106 @@ makeInput("Discord Webhook URL (optional)", state.webhookUrl, function(v)
 	state.webhookUrl = v
 end)
 
+-- Independent 2-tab Filter UI: Server (Dashboard) vs Discord Webhook
+local activeFilterTab: "server" | "discord" = "server"
+local fruitsExpanded = false
+
+local function countBoolSet(tbl: { [string]: boolean }): number
+	local n = 0
+	for _, v in pairs(tbl) do
+		if v == true then n += 1 end
+	end
+	return n
+end
+
+local function getActiveMuts(): { [string]: boolean }
+	return if activeFilterTab == "discord" then state.discordSelectedMutations else state.selectedMutations
+end
+
+local function getActiveFruits(): { [string]: boolean }
+	return if activeFilterTab == "discord" then state.discordSelectedFruits else state.selectedFruits
+end
+
+local function getActiveMinGiant(): number
+	return if activeFilterTab == "discord" then state.discordMinGiantPercent else state.minGiantPercent
+end
+
+local function setActiveMinGiant(val: number)
+	if activeFilterTab == "discord" then
+		state.discordMinGiantPercent = val
+	else
+		state.minGiantPercent = val
+	end
+end
+
+local function getActiveMatchModeIdx(): number
+	return if activeFilterTab == "discord" then state.discordMatchModeIdx else state.matchModeIdx
+end
+
+local function setActiveMatchModeIdx(val: number)
+	if activeFilterTab == "discord" then
+		state.discordMatchModeIdx = val
+	else
+		state.matchModeIdx = val
+	end
+end
+
+local filterTabRow = Instance.new("Frame")
+filterTabRow.LayoutOrder = nextOrder()
+filterTabRow.Size = UDim2.new(1, -4, 0, 28)
+filterTabRow.BackgroundTransparency = 1
+filterTabRow.Parent = scroll
+
+local serverTabBtn = Instance.new("TextButton")
+serverTabBtn.Size = UDim2.new(0.5, -2, 1, 0)
+serverTabBtn.Position = UDim2.fromOffset(0, 0)
+serverTabBtn.TextSize = 10
+serverTabBtn.Font = Enum.Font.GothamBold
+serverTabBtn.TextColor3 = Color3.new(1, 1, 1)
+serverTabBtn.Parent = filterTabRow
+Instance.new("UICorner", serverTabBtn).CornerRadius = UDim.new(0, 5)
+
+local discordTabBtn = Instance.new("TextButton")
+discordTabBtn.Size = UDim2.new(0.5, -2, 1, 0)
+discordTabBtn.Position = UDim2.new(0.5, 2, 0, 0)
+discordTabBtn.TextSize = 10
+discordTabBtn.Font = Enum.Font.GothamBold
+discordTabBtn.TextColor3 = Color3.new(1, 1, 1)
+discordTabBtn.Parent = filterTabRow
+Instance.new("UICorner", discordTabBtn).CornerRadius = UDim.new(0, 5)
+
+local filterActionRow = Instance.new("Frame")
+filterActionRow.LayoutOrder = nextOrder()
+filterActionRow.Size = UDim2.new(1, -4, 0, 22)
+filterActionRow.BackgroundTransparency = 1
+filterActionRow.Parent = scroll
+
+local clearFilterBtn = Instance.new("TextButton")
+clearFilterBtn.Size = UDim2.new(0.46, -2, 1, 0)
+clearFilterBtn.Position = UDim2.fromOffset(0, 0)
+clearFilterBtn.BackgroundColor3 = Color3.fromRGB(80, 42, 48)
+clearFilterBtn.Text = "Clear Active Filters"
+clearFilterBtn.TextSize = 9
+clearFilterBtn.Font = Enum.Font.GothamBold
+clearFilterBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
+clearFilterBtn.Parent = filterActionRow
+Instance.new("UICorner", clearFilterBtn).CornerRadius = UDim.new(0, 4)
+
+local copyFilterBtn = Instance.new("TextButton")
+copyFilterBtn.Size = UDim2.new(0.54, -2, 1, 0)
+copyFilterBtn.Position = UDim2.new(0.46, 2, 0, 0)
+copyFilterBtn.BackgroundColor3 = Color3.fromRGB(48, 56, 86)
+copyFilterBtn.Text = "Copy Server -> Discord"
+copyFilterBtn.TextSize = 9
+copyFilterBtn.Font = Enum.Font.GothamBold
+copyFilterBtn.TextColor3 = Color3.fromRGB(220, 230, 255)
+copyFilterBtn.Parent = filterActionRow
+Instance.new("UICorner", copyFilterBtn).CornerRadius = UDim.new(0, 4)
+
 local mutHeader = Instance.new("TextLabel")
 mutHeader.LayoutOrder = nextOrder()
 mutHeader.Size = UDim2.new(1, -4, 0, 18)
 mutHeader.BackgroundTransparency = 1
-mutHeader.Text = "Target Mutations (empty = all non-Normal):"
 mutHeader.TextColor3 = Color3.fromRGB(165, 178, 210)
 mutHeader.TextSize = 10
 mutHeader.Font = Enum.Font.GothamBold
@@ -1645,6 +1858,7 @@ mutGrid.CellSize = UDim2.fromOffset(118, 22)
 mutGrid.CellPadding = UDim2.fromOffset(4, 4)
 mutGrid.Parent = mutGridFrame
 
+local mutRepainters: { () -> () } = {}
 for _, mName in ipairs(mutationOptions) do
 	local mb = Instance.new("TextButton")
 	mb.TextSize = 10
@@ -1653,38 +1867,196 @@ for _, mName in ipairs(mutationOptions) do
 	mb.Parent = mutGridFrame
 	Instance.new("UICorner", mb).CornerRadius = UDim.new(0, 4)
 	local function paint()
-		local on = state.selectedMutations[mName] == true
+		local tbl = getActiveMuts()
+		local on = tbl[mName] == true
 		mb.Text = (if on then "[x] " else "[ ] ") .. mName
-		mb.BackgroundColor3 = if on then Color3.fromRGB(99, 102, 241) else Color3.fromRGB(36, 42, 58)
+		mb.BackgroundColor3 = if on
+			then (if activeFilterTab == "discord" then Color3.fromRGB(88, 101, 242) else Color3.fromRGB(99, 102, 241))
+			else Color3.fromRGB(36, 42, 58)
 	end
-	paint()
+	table.insert(mutRepainters, paint)
 	mb.MouseButton1Click:Connect(function()
-		if state.selectedMutations[mName] then
-			state.selectedMutations[mName] = nil
+		local tbl = getActiveMuts()
+		if tbl[mName] then
+			tbl[mName] = nil
 		else
-			state.selectedMutations[mName] = true
+			tbl[mName] = true
 		end
 		saveConfig()
 		paint()
 	end)
 end
 
-makeToggleBtn(
-	function() return "Min Giant: " .. (if state.minGiantPercent > 0 then (tostring(state.minGiantPercent) .. "%") else "Off") end,
-	function() return state.minGiantPercent > 0 end,
+local fruitToggleBtn = Instance.new("TextButton")
+fruitToggleBtn.LayoutOrder = nextOrder()
+fruitToggleBtn.Size = UDim2.new(1, -4, 0, 24)
+fruitToggleBtn.BackgroundColor3 = Color3.fromRGB(34, 40, 56)
+fruitToggleBtn.TextColor3 = Color3.fromRGB(220, 232, 255)
+fruitToggleBtn.TextSize = 10
+fruitToggleBtn.Font = Enum.Font.GothamBold
+fruitToggleBtn.TextXAlignment = Enum.TextXAlignment.Left
+fruitToggleBtn.Parent = scroll
+Instance.new("UICorner", fruitToggleBtn).CornerRadius = UDim.new(0, 5)
+
+local fruitGridFrame = Instance.new("Frame")
+fruitGridFrame.LayoutOrder = nextOrder()
+fruitGridFrame.Size = UDim2.new(1, -4, 0, 0)
+fruitGridFrame.AutomaticSize = Enum.AutomaticSize.Y
+fruitGridFrame.BackgroundTransparency = 1
+fruitGridFrame.Visible = fruitsExpanded
+fruitGridFrame.Parent = scroll
+local fruitGrid = Instance.new("UIGridLayout")
+fruitGrid.CellSize = UDim2.fromOffset(118, 22)
+fruitGrid.CellPadding = UDim2.fromOffset(4, 4)
+fruitGrid.Parent = fruitGridFrame
+
+local fruitRepainters: { () -> () } = {}
+for _, fName in ipairs(fruitOptions) do
+	local fb = Instance.new("TextButton")
+	fb.TextSize = 9
+	fb.Font = Enum.Font.GothamMedium
+	fb.TextColor3 = Color3.new(1, 1, 1)
+	fb.TextTruncate = Enum.TextTruncate.AtEnd
+	fb.Parent = fruitGridFrame
+	Instance.new("UICorner", fb).CornerRadius = UDim.new(0, 4)
+	local zNum = fruitToZone[fName]
+	local shortLbl = if zNum and zNum > 0 then ("Z%d %s"):format(zNum, fName) else fName
+	local function paint()
+		local tbl = getActiveFruits()
+		local on = tbl[fName] == true
+		fb.Text = (if on then "[x] " else "[ ] ") .. shortLbl
+		fb.BackgroundColor3 = if on
+			then Color3.fromRGB(16, 152, 118)
+			else Color3.fromRGB(36, 42, 58)
+	end
+	table.insert(fruitRepainters, paint)
+	fb.MouseButton1Click:Connect(function()
+		local tbl = getActiveFruits()
+		if tbl[fName] then
+			tbl[fName] = nil
+		else
+			tbl[fName] = true
+		end
+		saveConfig()
+		paint()
+	end)
+end
+
+local minGiantBtn: TextButton
+local matchModeBtn: TextButton
+
+local function refreshFilterUI()
+	local sMutC = countBoolSet(state.selectedMutations)
+	local sFrtC = countBoolSet(state.selectedFruits)
+	local dMutC = countBoolSet(state.discordSelectedMutations)
+	local dFrtC = countBoolSet(state.discordSelectedFruits)
+	local sTag = (if sMutC == 0 then "All" else tostring(sMutC)) .. "M/" .. (if sFrtC == 0 then "All" else tostring(sFrtC)) .. "F"
+	local dTag = (if dMutC == 0 then "All" else tostring(dMutC)) .. "M/" .. (if dFrtC == 0 then "All" else tostring(dFrtC)) .. "F"
+	serverTabBtn.Text = ("Server (%s)"):format(sTag)
+	discordTabBtn.Text = ("Discord (%s)"):format(dTag)
+	serverTabBtn.BackgroundColor3 = if activeFilterTab == "server" then Color3.fromRGB(99, 102, 241) else Color3.fromRGB(32, 38, 54)
+	discordTabBtn.BackgroundColor3 = if activeFilterTab == "discord" then Color3.fromRGB(88, 101, 242) else Color3.fromRGB(32, 38, 54)
+
+	local labelPrefix = if activeFilterTab == "discord" then "[Discord]" else "[Server]"
+	mutHeader.Text = ("%s Target Mutations (empty = all non-Normal):"):format(labelPrefix)
+	local activeFCount = countBoolSet(getActiveFruits())
+	fruitToggleBtn.Text = ("  %s Target Fruits (%s)  [%s]"):format(
+		labelPrefix,
+		if activeFCount == 0 then "All Fruits" else (tostring(activeFCount) .. " selected"),
+		if fruitsExpanded then "Hide" else "Show"
+	)
+	fruitGridFrame.Visible = fruitsExpanded
+	for _, fn in ipairs(mutRepainters) do fn() end
+	for _, fn in ipairs(fruitRepainters) do fn() end
+	if minGiantBtn then
+		local mg = getActiveMinGiant()
+		minGiantBtn.Text = ("%s Min Giant: %s"):format(labelPrefix, if mg > 0 then (tostring(mg) .. "%") else "Off")
+		minGiantBtn.BackgroundColor3 = if mg > 0 then Color3.fromRGB(46, 139, 87) else Color3.fromRGB(44, 50, 68)
+	end
+	if matchModeBtn then
+		local mm = MATCH_MODES[getActiveMatchModeIdx()] or "Mut OR Giant"
+		matchModeBtn.Text = ("%s Match Mode: %s"):format(labelPrefix, mm)
+		matchModeBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+	end
+end
+
+serverTabBtn.MouseButton1Click:Connect(function()
+	activeFilterTab = "server"
+	refreshFilterUI()
+end)
+discordTabBtn.MouseButton1Click:Connect(function()
+	activeFilterTab = "discord"
+	refreshFilterUI()
+end)
+fruitToggleBtn.MouseButton1Click:Connect(function()
+	fruitsExpanded = not fruitsExpanded
+	refreshFilterUI()
+end)
+clearFilterBtn.MouseButton1Click:Connect(function()
+	table.clear(getActiveMuts())
+	table.clear(getActiveFruits())
+	setActiveMinGiant(0)
+	saveConfig()
+	refreshFilterUI()
+end)
+copyFilterBtn.MouseButton1Click:Connect(function()
+	table.clear(state.discordSelectedMutations)
+	for k, v in pairs(state.selectedMutations) do
+		if v then state.discordSelectedMutations[k] = true end
+	end
+	table.clear(state.discordSelectedFruits)
+	for k, v in pairs(state.selectedFruits) do
+		if v then state.discordSelectedFruits[k] = true end
+	end
+	state.discordMinGiantPercent = state.minGiantPercent
+	state.discordMatchModeIdx = state.matchModeIdx
+	activeFilterTab = "discord"
+	saveConfig()
+	refreshFilterUI()
+	state.statusText = "Copied Server filters -> Discord"
+end)
+
+minGiantBtn = makeToggleBtn(
 	function()
+		local mg = getActiveMinGiant()
+		local p = if activeFilterTab == "discord" then "[Discord]" else "[Server]"
+		return ("%s Min Giant: %s"):format(p, if mg > 0 then (tostring(mg) .. "%") else "Off")
+	end,
+	function() return getActiveMinGiant() > 0 end,
+	function()
+		local cur = getActiveMinGiant()
 		local curIdx = 1
 		for i, v in ipairs(GIANT_PRESETS) do
-			if v == state.minGiantPercent then curIdx = i; break end
+			if v == cur then curIdx = i; break end
 		end
-		state.minGiantPercent = GIANT_PRESETS[(curIdx % #GIANT_PRESETS) + 1]
+		setActiveMinGiant(GIANT_PRESETS[(curIdx % #GIANT_PRESETS) + 1])
+		refreshFilterUI()
 	end
 )
-makeToggleBtn(
-	function() return "Match Mode: " .. (MATCH_MODES[state.matchModeIdx] or "Mut OR Giant") end,
+matchModeBtn = makeToggleBtn(
+	function()
+		local mm = MATCH_MODES[getActiveMatchModeIdx()] or "Mut OR Giant"
+		local p = if activeFilterTab == "discord" then "[Discord]" else "[Server]"
+		return ("%s Match Mode: %s"):format(p, mm)
+	end,
 	function() return true end,
-	function() state.matchModeIdx = (state.matchModeIdx % #MATCH_MODES) + 1 end
+	function()
+		setActiveMatchModeIdx((getActiveMatchModeIdx() % #MATCH_MODES) + 1)
+		refreshFilterUI()
+	end
 )
+-- Hook tab counters to update when any mutation/fruit button is clicked
+for _, ch in ipairs(mutGridFrame:GetChildren()) do
+	if ch:IsA("TextButton") then
+		ch.MouseButton1Click:Connect(refreshFilterUI)
+	end
+end
+for _, ch in ipairs(fruitGridFrame:GetChildren()) do
+	if ch:IsA("TextButton") then
+		ch.MouseButton1Click:Connect(refreshFilterUI)
+	end
+end
+refreshFilterUI()
 makeToggleBtn(
 	function() return "Auto Hop: " .. (if state.autoHop then "ON" else "OFF") end,
 	function() return state.autoHop end,
